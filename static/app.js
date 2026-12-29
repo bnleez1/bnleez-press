@@ -253,9 +253,256 @@
     return `${state.publicationUrl}/publish/post?type=newsletter`;
   }
 
+  function isLivePublishedUrl(u) {
+    const s = validWebUrl(u);
+    return Boolean(s && /\/p\/|substack\.com\/@/i.test(s));
+  }
+
+  function formatLabel(fmt) {
+    const f = String(fmt || "post").trim().toLowerCase();
+    if (!f) return "Post";
+    return f.charAt(0).toUpperCase() + f.slice(1);
+  }
+
   function stripYamlFrontmatter(raw) {
     const text = String(raw || "");
     return text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+  }
+
+  function cleanObsidianSyntax(raw) {
+    let text = String(raw || "");
+    // Strip Obsidian comments %% ... %%
+    text = text.replace(/%%[\s\S]*?%%/g, "");
+    // Obsidian embeds ![[file|caption]] -> caption or placeholder for images
+    text = text.replace(/!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => {
+      const a = String(alias || "").trim();
+      if (a) return a;
+      const t = String(target || "").trim();
+      if (/\.(png|jpe?g|gif|webp|svg)$/i.test(t)) return `[Image: ${t}]`;
+      return t;
+    });
+    // Obsidian wikilinks [[Target#Heading|Alias]] -> Alias / Heading / Target
+    text = text.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => {
+      const a = String(alias || "").trim();
+      if (a) return a;
+      const t = String(target || "").trim();
+      const hashIdx = t.indexOf("#");
+      return hashIdx >= 0 ? (t.slice(hashIdx + 1).trim() || t.slice(0, hashIdx).trim()) : t;
+    });
+    return text;
+  }
+
+  function safeHref(url) {
+    const u = String(url || "").trim().replace(/^<|>$/g, "");
+    if (/^(https?:\/\/|mailto:)/i.test(u) && !/\s/.test(u)) return u;
+    return "";
+  }
+
+  function renderInlineMarkdown(raw, sharedTokens) {
+    const isRoot = !sharedTokens;
+    const tokens = sharedTokens || [];
+    let s = String(raw || "");
+    const hold = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0000T${idx}\u0000`;
+    };
+
+    // 1. Inline code spans (double or single backticks) — protect before Obsidian/link parsing
+    s = s.replace(/``([^`]+)``|`([^`\n]+)`/g, (_, dbl, sgl) => {
+      return hold(`<code>${esc(dbl !== undefined ? dbl.trim() : sgl)}</code>`);
+    });
+
+    // 2. Clean Obsidian wikilinks, embeds, and comments outside code spans
+    s = cleanObsidianSyntax(s);
+
+    // 3. Images ![alt](url)
+    s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) => {
+      const href = safeHref(url);
+      if (!href) return alt ? esc(alt) : "";
+      return hold(`<img src="${esc(href)}" alt="${esc(alt)}">`);
+    });
+
+    // 4. Links [label](url)
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
+      const href = safeHref(url);
+      const inner = renderInlineMarkdown(label, tokens);
+      if (!href) return hold(inner);
+      return hold(`<a href="${esc(href)}">${inner}</a>`);
+    });
+
+    // 5. Escape all remaining raw HTML
+    s = esc(s);
+
+    // 6. Bold + italic, bold, italic, strikethrough (word-boundary safe for underscores)
+    s = s.replace(/\*\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*\*/g, "<strong><em>$1</em></strong>");
+    s = s.replace(/\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^\w])__([^\s_](?:[^_]*?[^\s_])?)__(?=[^\w]|$)/g, "$1<strong>$2</strong>");
+    s = s.replace(/\*([^\s*](?:[^*]*?[^\s*])?)\*/g, "<em>$1</em>");
+    s = s.replace(/(^|[^\w])_([^\s_](?:[^_]*?[^\s_])?)_(?=[^\w]|$)/g, "$1<em>$2</em>");
+    s = s.replace(/~~([^\s~](?:[^~]*?[^\s~])?)~~/g, "<s>$1</s>");
+
+    // 7. Restore protected tokens at root (iteratively for nested tokens such as code inside links)
+    if (isRoot) {
+      let guard = 0;
+      while (/\u0000T(\d+)\u0000/.test(s) && guard++ < 8) {
+        s = s.replace(/\u0000T(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
+      }
+    }
+    return s;
+  }
+
+  function isTableSeparator(line) {
+    return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line || "");
+  }
+
+  function splitTableRow(line) {
+    let trimmed = String(line || "").trim();
+    if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+    return trimmed.split("|").map((c) => c.trim());
+  }
+
+  function markdownToSubstackHtml(md) {
+    const cleaned = stripYamlFrontmatter(md).replace(/\r\n?/g, "\n");
+    const lines = cleaned.split("\n");
+    const out = [];
+    let i = 0;
+
+    const isBlockStart = (idx) => {
+      const ln = lines[idx] || "";
+      if (!ln.trim()) return true;
+      if (/^\s*(```|~~~)/.test(ln)) return true;
+      if (/^\s{0,3}#{1,6}\s+/.test(ln)) return true;
+      if (/^\s{0,3}(?:[-*_]\s*){3,}$/.test(ln)) return true;
+      if (/^\s{0,3}>\s?/.test(ln)) return true;
+      if (/^\s*[-*+]\s+/.test(ln)) return true;
+      if (/^\s*\d+\.\s+/.test(ln)) return true;
+      if (ln.includes("|") && idx + 1 < lines.length && isTableSeparator(lines[idx + 1])) return true;
+      return false;
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+
+      // Fenced code block
+      const fenceMatch = line.match(/^\s*(```|~~~)/);
+      if (fenceMatch) {
+        const fence = fenceMatch[1];
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !new RegExp(`^\\s*${fence}\\s*$`).test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        out.push(`<pre><code>${esc(codeLines.join("\n"))}</code></pre>`);
+        continue;
+      }
+
+      // Heading
+      const hMatch = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        out.push(`<h${level}>${renderInlineMarkdown(hMatch[2])}</h${level}>`);
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^\s{0,3}(?:[-*_]\s*){3,}$/.test(line)) {
+        out.push("<hr>");
+        i++;
+        continue;
+      }
+
+      // Blockquote (supports Obsidian callouts & nested blocks)
+      if (/^\s{0,3}>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s{0,3}>\s?/, ""));
+          i++;
+        }
+        if (qLines.length) {
+          const callout = qLines[0].match(/^\[!([A-Za-z0-9_-]+)\][+-]?\s*(.*)$/);
+          if (callout) {
+            const cTitle = callout[2].trim() || (callout[1].charAt(0).toUpperCase() + callout[1].slice(1).toLowerCase());
+            qLines[0] = `**${cTitle}**`;
+          }
+        }
+        const innerHtml = markdownToSubstackHtml(qLines.join("\n"));
+        out.push(`<blockquote>${innerHtml}</blockquote>`);
+        continue;
+      }
+
+      // Markdown table
+      if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+        const headers = splitTableRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join("")}</tr></thead>`;
+        const tbody = rows.length
+          ? `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join("")}</tr>`).join("")}</tbody>`
+          : "";
+        out.push(`<table>${thead}${tbody}</table>`);
+        continue;
+      }
+
+      // Unordered or ordered list
+      if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
+        const isOrdered = /^\s*\d+\.\s+/.test(line);
+        const tag = isOrdered ? "ol" : "ul";
+        const itemRe = isOrdered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
+        const items = [];
+        while (i < lines.length) {
+          const m = lines[i].match(itemRe);
+          if (!m) break;
+          let itemText = m[1];
+          // Task list checkbox formatting
+          itemText = itemText.replace(/^\[ \]\s+/, "☐ ").replace(/^\[[xX]\]\s+/, "☑ ");
+          i++;
+          // Continuation lines indented beneath the list item
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i])) {
+            itemText += " " + lines[i].trim();
+            i++;
+          }
+          items.push(`<li>${renderInlineMarkdown(itemText)}</li>`);
+        }
+        out.push(`<${tag}>${items.join("")}</${tag}>`);
+        continue;
+      }
+
+      // Paragraph
+      const pLines = [];
+      while (i < lines.length && !isBlockStart(i)) {
+        pLines.push(lines[i]);
+        i++;
+      }
+      if (pLines.length) {
+        let pHtml = "";
+        for (let k = 0; k < pLines.length; k++) {
+          const cur = pLines[k];
+          const hardBreak = / {2,}$|\\$/.test(cur);
+          const stripped = cur.replace(/\\$/, "").trim();
+          pHtml += renderInlineMarkdown(stripped);
+          if (k < pLines.length - 1) pHtml += hardBreak ? "<br>" : " ";
+        }
+        out.push(`<p>${pHtml}</p>`);
+      } else {
+        i++;
+      }
+    }
+
+    return out.join("\n");
   }
 
   async function copyToClipboard(text) {
@@ -287,38 +534,109 @@
     }
   }
 
+  async function copyRichToClipboard(html, plainText) {
+    const htmlStr = String(html || "").trim();
+    const plainStr = String(plainText || "").trim();
+    if (!htmlStr && !plainStr) return "";
+
+    // Tier 1: Modern Clipboard API with text/html + text/plain
+    if (
+      htmlStr
+      && navigator.clipboard
+      && typeof navigator.clipboard.write === "function"
+      && typeof ClipboardItem !== "undefined"
+      && window.isSecureContext
+    ) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([htmlStr], { type: "text/html" }),
+            "text/plain": new Blob([plainStr || htmlStr], { type: "text/plain" }),
+          }),
+        ]);
+        return "rich";
+      } catch {
+        // fall through to copy-event rich fallback
+      }
+    }
+
+    // Tier 2: copy-event interceptor (sets text/html + text/plain without injecting HTML into DOM)
+    if (htmlStr) {
+      let intercepted = false;
+      const onCopy = (e) => {
+        if (!e.clipboardData) return;
+        e.preventDefault();
+        e.clipboardData.setData("text/html", htmlStr);
+        e.clipboardData.setData("text/plain", plainStr || htmlStr);
+        intercepted = true;
+      };
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = plainStr || " ";
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        ta.style.pointerEvents = "none";
+        document.addEventListener("copy", onCopy, true);
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.removeEventListener("copy", onCopy, true);
+        document.body.removeChild(ta);
+        if (ok && intercepted) return "rich";
+      } catch {
+        document.removeEventListener("copy", onCopy, true);
+      }
+    }
+
+    // Tier 3: Plain-text fallback
+    return (await copyToClipboard(plainStr)) ? "plain" : "";
+  }
+
   async function handoffToSubstack(it, overrides = {}) {
     if (!it) return;
     const fmt = overrides.format || it.format || "article";
     const targetUrl = validWebUrl(overrides.substackUrl ?? it.substackUrl) || substackComposeUrl(fmt);
-    let bodyText = "";
+    let mdSource = "";
     let fromVault = false;
 
     if (it.vaultPath) {
       try {
         const res = await apiGet(`/api/note?path=${encodeURIComponent(it.vaultPath)}`);
-        bodyText = stripYamlFrontmatter(res.content || "");
-        if (bodyText) fromVault = true;
+        mdSource = stripYamlFrontmatter(res.content || "");
+        if (mdSource) fromVault = true;
       } catch {
-        bodyText = "";
+        mdSource = "";
       }
     }
 
-    if (!bodyText) {
+    if (!mdSource) {
       const title = (overrides.title ?? it.title ?? "").trim();
       const subtitle = (overrides.subtitle ?? it.subtitle ?? "").trim();
       const notes = (overrides.notes ?? it.notes ?? "").trim();
-      bodyText = [title, subtitle, notes].filter(Boolean).join("\n\n");
+      const parts = [];
+      if (title) parts.push(`# ${title}`);
+      if (subtitle) parts.push(`*${subtitle}*`);
+      if (notes) parts.push(notes);
+      mdSource = parts.join("\n\n");
     }
 
-    const copied = bodyText ? await copyToClipboard(bodyText) : false;
+    const plainText = cleanObsidianSyntax(mdSource).trim();
+    const richHtml = mdSource ? markdownToSubstackHtml(mdSource) : "";
+    const copyMode = (richHtml || plainText) ? await copyRichToClipboard(richHtml, plainText) : "";
     openExternal(targetUrl);
-    if (copied) {
+
+    if (copyMode === "rich") {
       showToast(fromVault
-        ? "Copied draft (frontmatter stripped) — paste & schedule in Substack"
-        : "Copied text — paste & schedule in Substack");
+        ? "Copied formatted HTML draft — press Ctrl+V in Substack"
+        : "Copied formatted HTML — press Ctrl+V in Substack");
+    } else if (copyMode === "plain") {
+      showToast(fromVault
+        ? "Copied draft text — press Ctrl+V in Substack"
+        : "Copied text — press Ctrl+V in Substack");
     } else {
-      showToast("Opened Substack composer (nothing copied to clipboard)");
+      showToast("Opened Substack composer (nothing to copy)");
     }
   }
 
@@ -995,7 +1313,7 @@
             <div style="display:flex;gap:4px;">
               ${mp ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published on Substack">Publish ✓</button>` : ""}
               ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
-              <button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-open-url="${esc(openUrl)}" title="Open on Substack">Substack ↗</button>
+              <button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="Copy formatted HTML draft &amp; open Substack">Substack ↗</button>
             </div>
           </div>
         </article>`;
@@ -1121,8 +1439,7 @@
             <div style="display:flex;gap:4px;align-items:center;">
               ${it.matchedPublished ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published & link live Substack URL">Mark Published ✓</button>` : ""}
               ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
-              <button type="button" class="card-mini-btn" data-handoff-id="${esc(it.id)}" title="Copy clean text (frontmatter stripped) &amp; open Substack composer">Copy ↗</button>
-              <button type="button" class="card-mini-btn" data-open-url="${esc(openUrl)}" title="Open on Substack">Substack ↗</button>
+              <button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="Copy formatted HTML draft &amp; open Substack">Substack ↗</button>
               ${nextBtn}
             </div>
           </div>
@@ -1350,9 +1667,9 @@
         const openUrl = linkedUrl || substackComposeUrl(it.format);
         const pubDate = publishedDateOf(it);
         const mp = it.matchedPublished;
-        const openTitle = linkedUrl
-          ? `Open ${it.format || "post"} in Substack (${linkedUrl})`
-          : `Compose ${it.format || "post"} on Substack`;
+        const openTitle = st === "published" && linkedUrl
+          ? `Open live ${it.format || "post"} on Substack (${linkedUrl})`
+          : `Copy formatted HTML ${it.format || "draft"} & open Substack`;
         return `<article class="card" draggable="true" data-id="${esc(it.id)}">
           <div class="card-top">
             <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
@@ -1373,7 +1690,9 @@
             <span>${it.vaultPath ? "📄 Vault" : "💡 Card"}${it.wordCount ? ` · ${it.wordCount}w` : ""}${st === "published" ? (pubDate ? ` · ${shortDate(pubDate)}` : "") : (it.targetDate ? ` · ${shortDate(it.targetDate)}` : "")}</span>
             <div style="display:flex;gap:4px;">
               ${mp ? `<button class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published on Substack">Publish ✓</button>` : ""}
-              <button class="card-mini-btn ${st === "published" && linkedUrl ? "card-mini-btn-ok" : (linkedUrl ? "card-mini-btn-accent" : "")}" data-open-url="${esc(openUrl)}" title="${esc(openTitle)}">${st === "published" && linkedUrl ? "Live ↗" : (linkedUrl ? "Substack ↗" : "Compose ↗")}</button>
+              ${st === "published" && linkedUrl
+                ? `<button class="card-mini-btn card-mini-btn-ok" data-open-url="${esc(openUrl)}" title="${esc(openTitle)}">Live ↗</button>`
+                : `<button class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="${esc(openTitle)}">Substack ↗</button>`}
               ${nextStage ? `<button class="card-mini-btn" data-advance="${esc(it.id)}" data-next="${esc(nextStage)}" title="Move to ${esc(STAGE_META[nextStage].label)}">→</button>` : ""}
             </div>
           </div>
@@ -1441,6 +1760,14 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         openExternal(btn.dataset.openUrl);
+      });
+    });
+
+    board.querySelectorAll("[data-handoff-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const it = (state.items || []).find((x) => x.id === btn.dataset.handoffId);
+        if (it) handoffToSubstack(it);
       });
     });
 
@@ -2086,11 +2413,12 @@
           ${it.matchedPublished && it.stage !== "published"
             ? `<button class="btn btn-primary btn-sm" id="btnDrMarkMatchedPublished" title="Live post found: ${esc(it.matchedPublished.url)}">Mark Published (Live Match) ✓</button>`
             : ""}
-          <button type="button" class="btn btn-sm" id="btnDrHandoffSubstack" title="Copy clean body text (frontmatter stripped) to clipboard and open Substack's native composer/scheduler">
-            Copy &amp; Open in Substack ↗
-          </button>
-          <button class="btn btn-primary btn-sm" id="btnDrOpenSubstack">
-            ${validWebUrl(it.substackUrl) ? `Open ${esc(it.format || "post")} in Substack ↗` : `Compose ${esc(it.format || "post")} on Substack ↗`}
+          <button type="button" class="btn btn-primary btn-sm" id="btnDrHandoffSubstack" title="Copy formatted HTML draft (frontmatter stripped) to clipboard and open Substack — press Ctrl+V to populate">
+            ${it.stage === "published" && isLivePublishedUrl(it.substackUrl)
+              ? `Open Live ${esc(formatLabel(it.format))} on Substack ↗`
+              : (validWebUrl(it.substackUrl)
+                ? `Copy Rich ${esc(formatLabel(it.format))} &amp; Open Draft ↗`
+                : `Copy Rich ${esc(formatLabel(it.format))} &amp; Open Substack ↗`)}
           </button>
         </div>
       </div>
@@ -2118,19 +2446,27 @@
 
     const syncDrawerUrlControls = () => {
       const urlVal = validWebUrl($("#drUrl").value);
-      const fmtVal = $("#drFormat").value || "post";
+      const fmtLabel = formatLabel($("#drFormat").value);
+      const stageVal = $("#drStage").value;
       const openUrlBtn = $("#btnDrOpenUrl");
-      const subBtn = $("#btnDrOpenSubstack");
+      const handoffBtn = $("#btnDrHandoffSubstack");
       if (openUrlBtn) {
         openUrlBtn.disabled = !urlVal;
         openUrlBtn.classList.toggle("btn-primary", !!urlVal);
         openUrlBtn.classList.toggle("btn-ghost", !urlVal);
         openUrlBtn.title = urlVal ? `Open in default browser: ${urlVal}` : "Paste a Substack URL to open directly";
       }
-      if (subBtn) {
-        subBtn.textContent = urlVal
-          ? `Open ${fmtVal} in Substack ↗`
-          : `Compose ${fmtVal} on Substack ↗`;
+      if (handoffBtn) {
+        if (stageVal === "published" && isLivePublishedUrl(urlVal)) {
+          handoffBtn.textContent = `Open Live ${fmtLabel} on Substack ↗`;
+          handoffBtn.title = `Open live post on Substack (${urlVal})`;
+        } else if (urlVal) {
+          handoffBtn.textContent = `Copy Rich ${fmtLabel} & Open Draft ↗`;
+          handoffBtn.title = "Copy formatted HTML draft (frontmatter stripped) to clipboard and open your Substack draft — press Ctrl+V to populate";
+        } else {
+          handoffBtn.textContent = `Copy Rich ${fmtLabel} & Open Substack ↗`;
+          handoffBtn.title = "Copy formatted HTML draft (frontmatter stripped) to clipboard and open Substack composer — press Ctrl+V to populate";
+        }
       }
     };
 
@@ -2166,6 +2502,8 @@
 
     $("#drUrl").addEventListener("input", syncDrawerUrlControls);
     $("#drFormat").addEventListener("change", syncDrawerUrlControls);
+    $("#drStage").addEventListener("change", syncDrawerUrlControls);
+    syncDrawerUrlControls();
     $("#btnDrOpenUrl").addEventListener("click", () => {
       const u = validWebUrl($("#drUrl").value);
       if (u) openExternal(u);
@@ -2201,11 +2539,12 @@
         showToast("Could not archive draft");
       }
     });
-    $("#btnDrOpenSubstack").addEventListener("click", () => {
-      const u = validWebUrl($("#drUrl").value) || substackComposeUrl($("#drFormat").value);
-      openExternal(u);
-    });
     $("#btnDrHandoffSubstack")?.addEventListener("click", () => {
+      const urlVal = validWebUrl($("#drUrl").value);
+      if ($("#drStage").value === "published" && isLivePublishedUrl(urlVal)) {
+        openExternal(urlVal);
+        return;
+      }
       handoffToSubstack(it, {
         title: $("#drTitle").value,
         subtitle: $("#drSubtitle").value,

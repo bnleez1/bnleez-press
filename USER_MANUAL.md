@@ -240,8 +240,7 @@ Click any card in Calendar, Queue, Kanban, or the Published shelf to open the sl
   - **`Move to Active Desk →`** (shown for drafts inside `Queue/`—moves the file up to `03_Outputs/Substack/` and promotes `idea`/`outline` → `drafting`).
   - **`+ Compile Draft from Source`** / **`+ Create Vault Draft .md`** (for cards without a vault draft yet).
   - **`Open Source Seed ↗`** (when linked to an upstream vault note).
-  - **`Copy & Open in Substack ↗`** (1-click read-only handoff: strips YAML frontmatter, copies clean body text to your clipboard, and opens Substack's native composer/scheduler)
-  - **`Compose / Open in Substack ↗`**
+  - **`Copy Rich <Format> & Open Substack ↗`** (replaces the separate copy/compose buttons with a single primary read-only handoff: strips YAML frontmatter, cleans Obsidian wikilinks and callouts, converts Markdown to formatted `text/html` + `text/plain` on your clipboard so one `Ctrl+V` pastes headings, bold/italic, links, lists, and blockquotes cleanly, and opens Substack's native composer or existing draft; switches automatically to **`Open Live <Format> on Substack ↗`** for published posts with a live URL).
 - **Drawer Footer:**
   - **`Archive / Retire`** (for vault-backed drafts inside `03_Outputs/Substack/`, excluding `Published/`): Prompts for confirmation, sets `status: archived` in YAML frontmatter, moves the file to `04_Archive/Retired_Substack_Drafts/`, logs the move in `00_Context/change-log.md`, back-syncs `substack_status: archived` to any linked upstream note, and removes the card from active Studio tracking.
   - **`Remove Card`** (for card-only items with no vault file): Removes the tracker entry without touching any files.
