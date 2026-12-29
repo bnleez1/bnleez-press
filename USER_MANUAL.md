@@ -2,6 +2,8 @@
 
 > A local-first Substack publication manager, editorial calendar, Markdown vault bridge, and Gemini Pro filter engine — built with Python's standard library and vanilla HTML/CSS/JS (zero external dependencies).
 
+![Substack Studio — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/substack-studio.png)
+
 ---
 
 ## Table of Contents

@@ -2,6 +2,8 @@
 
 A lightweight, local-first Substack publication manager and Markdown vault bridge (zero external Python dependencies).
 
+![Substack Studio — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/substack-studio.png)
+
 > **Full Documentation:** See **[USER_MANUAL.md](USER_MANUAL.md)** for a complete walkthrough of all 4 tabs, workflows, live auto-reconciliation, Gemini Pro filter tailoring, YAML frontmatter syncing, keyboard shortcuts, and the local HTTP API.
 
 ## Features
