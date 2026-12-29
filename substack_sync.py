@@ -13,6 +13,7 @@ import datetime
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -80,6 +81,8 @@ def read_cookie_status() -> tuple[str | None, str]:
 
 
 def _get_json(base_url: str, path: str, sid: str | None = None) -> tuple[str, Any]:
+    if not base_url.startswith("https://"):
+        return "error", None
     opener = urllib.request.build_opener(_NoRedirect)
     headers = {"Accept": "application/json", "User-Agent": "substack-studio/1.0"}
     if sid:
@@ -89,6 +92,8 @@ def _get_json(base_url: str, path: str, sid: str | None = None) -> tuple[str, An
         with opener.open(req, timeout=10) as resp:
             return "ok", json.loads(resp.read(4_000_000))
     except urllib.error.HTTPError as e:
+        if e.code == 429:
+            return "rate_limited", None
         return ("expired" if e.code in (301, 302, 303, 307, 308, 401, 403) else "error"), None
     except (urllib.error.URLError, OSError, ValueError):
         return "error", None
@@ -126,21 +131,24 @@ def _post_kind(p: dict[str, Any]) -> str:
 
 
 def _write_cache(payload: dict[str, Any]) -> None:
+    tmp = f"{SYNC_CACHE}.tmp.{os.getpid()}.{threading.get_ident()}"
     try:
         os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
-        tmp = SYNC_CACHE + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(payload, f)
         os.replace(tmp, SYNC_CACHE)
     except OSError:
-        pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def fetch_substack(force: bool = False, max_age: int = 300, publication_url: str = "") -> dict[str, Any]:
     base_url = (publication_url or DEFAULT_SUBSTACK_BASE or "").strip().rstrip("/")
     now = time.time()
-    if not base_url or "example.substack.com" in base_url:
+    if not base_url or not base_url.startswith("https://") or "example.substack.com" in base_url:
         _, cookie_status = read_cookie_status()
         return {
             "t": int(now),
@@ -205,6 +213,8 @@ def fetch_substack(force: bool = False, max_age: int = 300, publication_url: str
     cursor: str | None = None
     pages_fetched = 0
     while len(published) < max_posts and pages_fetched < 6:
+        if pages_fetched > 0:
+            time.sleep(0.2)
         p_st, p_data = ("error", None)
         if use_authed_pub:
             p_st, p_data = _get_json(
@@ -212,6 +222,8 @@ def fetch_substack(force: bool = False, max_age: int = 300, publication_url: str
                 f"/api/v1/post_management/published?offset={offset}&limit={page_size}&order_by=post_date&order_direction=desc",
                 sid=sid,
             )
+            if p_st == "rate_limited":
+                break
             if p_st != "ok":
                 use_authed_pub = False
         if not use_authed_pub:

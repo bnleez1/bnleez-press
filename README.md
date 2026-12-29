@@ -1,10 +1,12 @@
 # Substack Studio
 
-A lightweight, local-first Substack publication manager and Markdown vault bridge (zero external Python dependencies).
+A lightweight, local-first publication manager and Markdown vault bridge for Substack (zero external Python dependencies).
+
+> **Disclaimer:** Substack Studio is an **independent, unofficial open-source project**. It is **not** affiliated with, endorsed by, or sponsored by Substack Inc. "Substack" is a trademark of Substack Inc.
 
 ![Substack Studio — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/substack-studio.png)
 
-> **Full Documentation:** See **[USER_MANUAL.md](USER_MANUAL.md)** for a complete walkthrough of all 4 tabs, workflows, live auto-reconciliation, Gemini Pro filter tailoring, YAML frontmatter syncing, keyboard shortcuts, and the local HTTP API.
+> **Full Documentation:** See **[USER_MANUAL.md](USER_MANUAL.md)** for a complete walkthrough of all 4 tabs, workflows, live auto-reconciliation, Gemini Pro filter tailoring, YAML frontmatter syncing, keyboard shortcuts, and the local HTTP API. See **[SECURITY.md](SECURITY.md)** for the security model and vulnerability reporting.
 
 ## Features
 
@@ -16,7 +18,7 @@ A lightweight, local-first Substack publication manager and Markdown vault bridg
 
 ## Quick Start
 
-Requires Python 3.10+. No third-party packages needed.
+Requires Python 3.10+ (tested primarily on **Linux**; basic macOS opener support included). No third-party packages needed.
 
 ```bash
 export SUBSTACK_STUDIO_VAULT="/path/to/your/markdown-vault"
@@ -41,6 +43,12 @@ Open `http://127.0.0.1:47821` in your browser.
 | `GEMINI_API_KEY` | `~/.config/substack-studio/gemini-key` | Optional Google AI Studio key for Gemini Pro filter tailoring |
 
 All publication state (pillars, sections, pipeline cards, custom filter presets) is stored atomically in `<VAULT>/99_System/Publishing/publication-manager.json`. Secrets (optional Substack cookie and Gemini API key) stay strictly local in `~/.config/substack-studio/` (`0600`) and are never written into the vault or synced.
+
+## Privacy, Ethics & Platform Notice
+
+- **Read-Only & Personal Publication Scope:** Substack Studio is designed strictly as a read-only personal workflow tool for your *own* publication. It never auto-posts, edits Substack content, scrapes other creators' paywalled posts, or automates likes/comments/follows.
+- **Unofficial Endpoints & Optional `connect.sid` Warning:** Live sync reads Substack's undocumented public JSON endpoints (`/api/v1/posts`, `/api/v1/notes`), which may change without notice. The optional live-drafts feature uses a local `connect.sid` session cookie—a **full-access account credential** that must never be shared, synced, or committed, and whose automated use may conflict with Substack's Terms of Use. Leave `SUBSTACK_STUDIO_COOKIE` unconfigured if you prefer public-only sync.
+- **Optional Gemini Data Disclosure:** Using the Gemini Pro filter bar transmits compact non-restricted catalog metadata (titles, tags, pillars, word counts, and short excerpts/working notes up to 140 chars—including unpublished draft titles) to Google's Gemini API or your configured CLI (`agy` / `gemini`). Restricted folders and private notes are blocked by the privacy firewall.
 
 ## License
 

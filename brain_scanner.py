@@ -48,13 +48,34 @@ def _discover_default_vault() -> str:
     return os.path.join(HOME, "Write")
 
 
+def resolve_drive_root(vault_path: str) -> str:
+    """Resolve optional external Drive root safely.
+
+    Never falls back to filesystem root (/), /home, or the user's home directory.
+    """
+    env_drive = os.environ.get("SUBSTACK_STUDIO_DRIVE", "").strip()
+    if env_drive and os.path.isdir(env_drive):
+        return os.path.realpath(env_drive)
+    home_drive = os.path.join(HOME, "Drive")
+    if os.path.isdir(os.path.join(home_drive, "A")):
+        return os.path.realpath(home_drive)
+    norm = vault_path.replace("\\", "/").rstrip("/")
+    if norm.endswith("/W/Write"):
+        cand = os.path.realpath(os.path.dirname(os.path.dirname(vault_path)))
+        forbidden = {os.path.realpath("/"), os.path.realpath("/home"), os.path.realpath(HOME)}
+        if cand not in forbidden and os.path.isdir(cand):
+            return cand
+    return ""
+
+
 DEFAULT_VAULT = _discover_default_vault()
-DEFAULT_DRIVE = os.environ.get("SUBSTACK_STUDIO_DRIVE", "").strip() or os.path.dirname(os.path.dirname(DEFAULT_VAULT))
+DEFAULT_DRIVE = resolve_drive_root(DEFAULT_VAULT)
 DEFAULT_TOPICS = os.environ.get("SUBSTACK_STUDIO_TOPICS", "").strip()
 
 SKIP_NOTE_TYPES = {"moc", "index", "context", "runbook"}
 
-PRIVATE_DIRS = {
+# Directories that must NEVER be scanned, previewed (/api/note), or opened (/api/open)
+SENSITIVE_DIRS = {
     "Restricted",
     "Personal_Records",
     "People",
@@ -64,7 +85,6 @@ PRIVATE_DIRS = {
     "Rosters",
     "04_Archive",
     "99_System",
-    "03_Outputs",
     ".obsidian",
     ".trash",
     ".git",
@@ -72,6 +92,26 @@ PRIVATE_DIRS = {
     ".stversions",
     "node_modules",
 }
+_SENSITIVE_DIRS_LOWER = {d.lower() for d in SENSITIVE_DIRS}
+
+# Directories skipped by the Open Brain idea scanner (also skips 03_Outputs drafts)
+PRIVATE_DIRS = SENSITIVE_DIRS | {"03_Outputs"}
+
+
+def is_sensitive_rel_path(rel_path: str) -> bool:
+    """Return True if a vault-relative path enters any sensitive or hidden directory."""
+    norm = str(rel_path or "").replace("\\", "/").strip()
+    if not norm:
+        return True
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return True
+    for part in parts:
+        if part in (".", "..") or part.startswith("."):
+            return True
+        if part in SENSITIVE_DIRS or part.lower() in _SENSITIVE_DIRS_LOWER:
+            return True
+    return False
 
 PILLAR_KEYWORDS: dict[str, list[str]] = {
     "Behind the Syllabus": [
@@ -384,11 +424,20 @@ def scan_open_brain(
                     fmt = "article"
                 excerpt, words, tags, mtime = "", 0, [], 0.0
                 if full and os.path.isfile(full):
+                    real_vault = os.path.realpath(vault_path)
+                    real_full = os.path.realpath(full)
+                    if not real_full.startswith(real_vault + os.sep):
+                        continue
+                    rel_check = os.path.relpath(real_full, real_vault).replace(os.sep, "/")
+                    if is_sensitive_rel_path(rel_check):
+                        continue
                     try:
-                        mtime = os.path.getmtime(full)
-                        with open(full, encoding="utf-8", errors="ignore") as nf:
+                        mtime = os.path.getmtime(real_full)
+                        with open(real_full, encoding="utf-8", errors="ignore") as nf:
                             raw = nf.read(16000)
                         fm, body = parse_frontmatter(raw)
+                        if str(fm.get("visibility") or "").strip().lower() == "restricted":
+                            continue
                         excerpt = extract_excerpt(body)
                         words = len(body.split())
                         if isinstance(fm.get("tags"), list):
@@ -426,12 +475,7 @@ def scan_open_brain(
     ]
 
     # Include optional extra directories from config or SUBSTACK_STUDIO_EXTRA_DIRS env var
-    resolved_drive = drive_root or os.environ.get("SUBSTACK_STUDIO_DRIVE") or ""
-    if not resolved_drive:
-        if os.path.isdir(os.path.join(HOME, "Drive", "A")):
-            resolved_drive = os.path.join(HOME, "Drive")
-        else:
-            resolved_drive = os.path.dirname(os.path.dirname(vault_path))
+    resolved_drive = drive_root if drive_root is not None else resolve_drive_root(vault_path)
     force_fuse_spokes = os.environ.get("SUBSTACK_STUDIO_SCAN_FUSE_SPOKES", "") == "1"
     env_extra = [p.strip() for p in os.environ.get("SUBSTACK_STUDIO_EXTRA_DIRS", "").split(os.pathsep) if p.strip()]
     all_extra = list(extra_dirs or []) + env_extra

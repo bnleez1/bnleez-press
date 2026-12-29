@@ -32,8 +32,10 @@ from brain_scanner import (
     infer_format,
     infer_ndaa,
     infer_pillar,
+    is_sensitive_rel_path,
     normalize_title,
     parse_frontmatter,
+    resolve_drive_root,
     scan_open_brain,
 )
 from substack_sync import fetch_substack
@@ -49,13 +51,7 @@ from gemini_filter import (
 PORT = int(os.environ.get("SUBSTACK_STUDIO_PORT", "47821"))
 HOST = "127.0.0.1"
 VAULT = os.path.realpath(os.environ.get("SUBSTACK_STUDIO_VAULT", DEFAULT_VAULT))
-_ENV_DRIVE = os.environ.get("SUBSTACK_STUDIO_DRIVE", "").strip()
-if _ENV_DRIVE and os.path.isdir(_ENV_DRIVE):
-    DRIVE_ROOT = os.path.realpath(_ENV_DRIVE)
-elif os.path.isdir(os.path.join(os.path.expanduser("~"), "Drive", "A")):
-    DRIVE_ROOT = os.path.realpath(os.path.join(os.path.expanduser("~"), "Drive"))
-else:
-    DRIVE_ROOT = os.path.realpath(os.path.dirname(os.path.dirname(VAULT)))
+DRIVE_ROOT = resolve_drive_root(VAULT)
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 PUB_DIR = os.path.join(VAULT, "99_System", "Publishing")
 MANAGER_FILE = os.path.join(PUB_DIR, "publication-manager.json")
@@ -68,7 +64,16 @@ CHANGE_LOG_FILE = os.path.join(VAULT, "00_Context", "change-log.md")
 PAGES_DIR = os.path.join(VAULT, "02_Creation", "Concepts_&_Themes", "Pages")
 
 SKIP_SUBSTACK_DIRS = {"Published", "About", "Archive", ".git", ".obsidian", ".trash", ".stversions", ".stfolder"}
-BLOCKED_PATH_SEGMENTS = ("05_Knowledge_Base/Restricted/", "05_Knowledge_Base/Personal_Records/", "05_Knowledge_Base/People/Learners/", "04_Archive/")
+ALLOWED_OPEN_EXTS = {".md", ".markdown", ".txt"}
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
 
 STAGES = ["idea", "outline", "drafting", "ready", "scheduled", "published"]
 FORMATS = ["article", "note", "podcast", "video", "live"]
@@ -445,23 +450,42 @@ def _match_live_published(item: dict[str, Any], candidates: list[dict[str, Any]]
 
 def _atomic_write_json(path: str, payload: dict[str, Any]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _atomic_write_text(path: str, content: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _clean_yaml_scalar(val: Any) -> str:
+    """Strip CR/LF so single-line YAML frontmatter scalars cannot break or inject keys."""
+    return re.sub(r"[\r\n]+", " ", str(val or "")).strip()
 
 
 def _load_manager() -> dict[str, Any]:
@@ -556,10 +580,10 @@ def _to_portable_path(path: str) -> str:
         return m.group(1)
 
     # External Drive spokes outside vault root
-    for dprefix in (
-        DRIVE_ROOT.replace("\\", "/").rstrip("/") + "/",
-        os.path.expanduser("~/Drive").replace("\\", "/").rstrip("/") + "/",
-    ):
+    drive_prefixes = [os.path.expanduser("~/Drive").replace("\\", "/").rstrip("/") + "/"]
+    if DRIVE_ROOT:
+        drive_prefixes.insert(0, DRIVE_ROOT.replace("\\", "/").rstrip("/") + "/")
+    for dprefix in drive_prefixes:
         if norm.startswith(dprefix):
             return "drive:" + norm[len(dprefix):]
 
@@ -577,6 +601,8 @@ def _resolve_portable_path(path: str) -> str:
         return ""
     portable = _to_portable_path(raw)
     if portable.startswith("drive:"):
+        if not DRIVE_ROOT:
+            return ""
         return os.path.join(DRIVE_ROOT, portable[len("drive:"):])
     if not portable.startswith("/"):
         return os.path.join(VAULT, portable)
@@ -596,7 +622,44 @@ def _queue_group_for_rel(rel_path: str) -> str:
 
 def _is_blocked_rel(rel_path: str) -> bool:
     rel = _to_portable_path(rel_path).lstrip("/")
-    return any(rel.startswith(seg) for seg in BLOCKED_PATH_SEGMENTS)
+    if rel.startswith("drive:"):
+        rel = rel[len("drive:"):].lstrip("/")
+    return is_sensitive_rel_path(rel)
+
+
+def _validate_local_note_path(raw_path: str, *, require_note_ext: bool = False) -> tuple[str | None, str | None, int]:
+    """Resolve symlinks/traversals first, then enforce vault boundary & privacy firewall.
+
+    Returns (real_path, error_message, http_status).
+    """
+    if not raw_path or "\x00" in raw_path:
+        return None, "File not found or blocked", 404
+    resolved = _resolve_portable_path(raw_path)
+    if not resolved or not os.path.isfile(resolved):
+        return None, "File not found", 404
+    real_target = os.path.realpath(resolved)
+    roots = [os.path.realpath(VAULT)]
+    if DRIVE_ROOT:
+        roots.append(os.path.realpath(DRIVE_ROOT))
+
+    matched_root = ""
+    for root in roots:
+        if real_target.startswith(root + os.sep):
+            matched_root = root
+            break
+    if not matched_root:
+        return None, "Path outside vault", 403
+
+    rel_from_root = os.path.relpath(real_target, matched_root).replace(os.sep, "/")
+    if is_sensitive_rel_path(rel_from_root):
+        return None, "File not found or blocked", 403
+
+    if require_note_ext:
+        ext = os.path.splitext(real_target)[1].lower()
+        if ext not in ALLOWED_OPEN_EXTS:
+            return None, "Unsupported local file type", 403
+
+    return real_target, None, 200
 
 
 def _resolve_source_note_wikilink(fm: dict[str, Any]) -> str:
@@ -679,9 +742,10 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
     orig_lines = list(lines)
 
     def set_kv(key: str, val: str) -> None:
-        quoted = val
-        if any(c in val for c in (":", "#", '"', "'")) or val == "":
-            escaped = val.replace('"', '\\"')
+        clean = _clean_yaml_scalar(val)
+        quoted = clean
+        if any(c in clean for c in (":", "#", '"', "'")) or clean == "":
+            escaped = clean.replace('"', '\\"')
             quoted = f'"{escaped}"'
         pattern = re.compile(rf"^{re.escape(key)}\s*:")
         for idx, ln in enumerate(lines):
@@ -736,9 +800,10 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
     lines = fm_text.splitlines()
 
     def set_kv(key: str, val: str) -> None:
-        quoted = val
-        if any(c in val for c in (":", "#", '"', "'")) or val == "":
-            escaped = val.replace('"', '\\"')
+        clean = _clean_yaml_scalar(val)
+        quoted = clean
+        if any(c in clean for c in (":", "#", '"', "'")) or clean == "":
+            escaped = clean.replace('"', '\\"')
             quoted = f'"{escaped}"'
         pattern = re.compile(rf"^{re.escape(key)}\s*:")
         for idx, ln in enumerate(lines):
@@ -824,14 +889,16 @@ def _create_vault_draft(item: dict[str, Any]) -> str:
 
     today = datetime.date.today().isoformat()
     now_id = datetime.datetime.now().strftime("%Y%m%d%H%M")
-    title = str(item.get("title") or src_fm.get("title") or "Untitled").replace('"', '\\"')
-    subtitle = str(item.get("subtitle") or src_fm.get("subtitle") or "").replace('"', '\\"')
-    summary = str(src_fm.get("summary") or item.get("subtitle") or extract_excerpt(src_body, 180) or "").replace('"', '\\"')
-    pillar = str(item.get("pillar") or "Behind the Syllabus")
-    section = str(item.get("section") or "What Transfers")
-    fmt = str(item.get("format") or "article")
-    ndaa = str(item.get("ndaa") or "")
-    src_note_name = os.path.splitext(os.path.basename(src_abs))[0] if src_abs else ""
+    title = _clean_yaml_scalar(item.get("title") or src_fm.get("title") or "Untitled").replace('"', '\\"')
+    subtitle = _clean_yaml_scalar(item.get("subtitle") or src_fm.get("subtitle") or "").replace('"', '\\"')
+    summary = _clean_yaml_scalar(src_fm.get("summary") or item.get("subtitle") or extract_excerpt(src_body, 180) or "").replace('"', '\\"')
+    pillar = _clean_yaml_scalar(item.get("pillar") or "Behind the Syllabus").replace('"', '\\"')
+    section = _clean_yaml_scalar(item.get("section") or "What Transfers").replace('"', '\\"')
+    fmt = _clean_yaml_scalar(item.get("format") or "article")
+    ndaa = _clean_yaml_scalar(item.get("ndaa") or "").replace('"', '\\"')
+    target_date_val = _clean_yaml_scalar(item.get("targetDate") or "").replace('"', '\\"')
+    substack_url_val = _clean_yaml_scalar(item.get("substackUrl") or "").replace('"', '\\"')
+    src_note_name = _clean_yaml_scalar(os.path.splitext(os.path.basename(src_abs))[0] if src_abs else "")
     notes_text = str(item.get("notes") or "").strip()
 
     status_val = "outline" if stage in ("idea", "outline") else "draft"
@@ -870,8 +937,8 @@ def _create_vault_draft(item: dict[str, Any]) -> str:
         f'ndaa: "{ndaa}"',
         "audience: educators",
         f'newsletter_section: "{section}"',
-        f'target_date: "{item.get("targetDate") or ""}"',
-        f'substack_url: "{item.get("substackUrl") or ""}"',
+        f'target_date: "{target_date_val}"',
+        f'substack_url: "{substack_url_val}"',
         "workflow: write-first",
     ]
     if src_note_name:
@@ -1108,6 +1175,8 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
                 continue
 
             fm, body = parse_frontmatter(raw)
+            if str(fm.get("visibility") or "").strip().lower() == "restricted":
+                continue
             raw_status = str(fm.get("status") or "").strip().lower()
             if raw_status in ("archived", "retired"):
                 continue
@@ -1441,12 +1510,58 @@ class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return  # Keep journald quiet
 
+    def _allowed_hosts(self) -> set[str]:
+        port = self.server.server_port if self.server else PORT
+        return {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"}
+
+    def _allowed_origins(self) -> set[str]:
+        port = self.server.server_port if self.server else PORT
+        return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CSP_POLICY)
+
+    def _check_host(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host or host not in self._allowed_hosts():
+            self._send_json({"error": "Invalid Host header"}, 403)
+            return False
+        return True
+
+    def _check_post_security(self) -> bool:
+        if not self._check_host():
+            return False
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch and sec_fetch not in ("same-origin", "none"):
+            self._send_json({"error": "Cross-site POST blocked"}, 403)
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower().rstrip("/")
+        if origin and origin not in self._allowed_origins():
+            self._send_json({"error": "Cross-origin POST blocked"}, 403)
+            return False
+        referer = (self.headers.get("Referer") or "").strip()
+        if referer:
+            rp = urllib.parse.urlsplit(referer)
+            ref_origin = f"{rp.scheme.lower()}://{rp.netloc.lower()}"
+            if ref_origin not in self._allowed_origins():
+                self._send_json({"error": "Cross-origin Referer blocked"}, 403)
+                return False
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json({"error": "Content-Type must be application/json"}, 415)
+            return False
+        return True
+
     def _send_json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -1462,6 +1577,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:
+        if not self._check_host():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -1473,17 +1590,9 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/note":
             raw_note_path = qs.get("path", [""])[0]
-            if not raw_note_path or _is_blocked_rel(raw_note_path):
-                self._send_json({"error": "File not found or blocked"}, 404)
-                return
-            resolved = _resolve_portable_path(raw_note_path)
-            if not resolved or not os.path.isfile(resolved):
-                self._send_json({"error": "File not found"}, 404)
-                return
-            real_note = os.path.realpath(resolved)
-            allowed_roots = (VAULT + os.sep, DRIVE_ROOT + os.sep)
-            if not any(real_note.startswith(r) for r in allowed_roots):
-                self._send_json({"error": "Path outside vault"}, 403)
+            real_note, err_msg, err_status = _validate_local_note_path(raw_note_path, require_note_ext=False)
+            if err_msg or not real_note:
+                self._send_json({"error": err_msg or "File not found"}, err_status)
                 return
             try:
                 with open(real_note, encoding="utf-8", errors="ignore") as f:
@@ -1498,8 +1607,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         if ".." in rel:
             self.send_error(HTTPStatus.FORBIDDEN)
             return
-        file_path = os.path.join(STATIC_DIR, rel)
-        if not os.path.isfile(file_path):
+        file_path = os.path.realpath(os.path.join(STATIC_DIR, rel))
+        real_static = os.path.realpath(STATIC_DIR)
+        if not file_path.startswith(real_static + os.sep) or not os.path.isfile(file_path):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         ctype, _ = mimetypes.guess_type(file_path)
@@ -1509,10 +1619,13 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(data)
 
     def do_POST(self) -> None:
+        if not self._check_post_security():
+            return
         path = urllib.parse.urlsplit(self.path).path
         body = self._read_json()
 
@@ -1879,15 +1992,16 @@ class StudioHandler(BaseHTTPRequestHandler):
             parsed_url = urllib.parse.urlsplit(target)
             if parsed_url.scheme in ("https", "http") and parsed_url.netloc:
                 is_web_url = True
-            resolved_local = "" if is_web_url else _resolve_portable_path(target)
-            is_local_path = bool(resolved_local and os.path.exists(resolved_local))
-            if not (is_web_url or is_local_path):
-                self._send_json({"error": "Unsupported target"}, 400)
-                return
+            real_local: str | None = None
+            if not is_web_url:
+                real_local, err_msg, err_status = _validate_local_note_path(target, require_note_ext=True)
+                if err_msg or not real_local:
+                    self._send_json({"error": err_msg or "Unsupported target"}, err_status)
+                    return
             env = _graphical_env()
             cmd: list[str] | None = None
-            if is_local_path:
-                target = os.path.abspath(resolved_local)
+            if real_local:
+                target = real_local
                 ext = os.path.splitext(target)[1].lower()
                 prefer_write = requested_app == "write" or ext in (".md", ".markdown", ".txt")
                 if prefer_write:
@@ -1895,11 +2009,17 @@ class StudioHandler(BaseHTTPRequestHandler):
                     if write_bin:
                         cmd = [write_bin, target]
             if cmd is None:
-                opener = shutil.which("xdg-open", path=env.get("PATH")) or shutil.which("gio", path=env.get("PATH"))
-                if not opener:
+                if sys.platform == "darwin":
+                    opener = shutil.which("open", path=env.get("PATH"))
+                    if opener:
+                        cmd = [opener, target]
+                else:
+                    opener = shutil.which("xdg-open", path=env.get("PATH")) or shutil.which("gio", path=env.get("PATH"))
+                    if opener:
+                        cmd = [opener, "open", target] if os.path.basename(opener) == "gio" else [opener, target]
+                if cmd is None:
                     self._send_json({"error": "No system URL opener found"}, 500)
                     return
-                cmd = [opener, "open", target] if os.path.basename(opener) == "gio" else [opener, target]
             try:
                 subprocess.Popen(
                     cmd,

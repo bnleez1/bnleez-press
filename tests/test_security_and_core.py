@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Stdlib security, privacy, and core behavior tests for Substack Studio."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+import brain_scanner  # noqa: E402
+import server  # noqa: E402
+import substack_sync  # noqa: E402
+
+
+class TestDriveRootAndPrivacyFirewall(unittest.TestCase):
+    def test_resolve_drive_root_never_widens_standard_vault(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            standard_vault = os.path.join(tmp, "alice", "Write")
+            os.makedirs(standard_vault)
+            with mock.patch.dict(os.environ, {"SUBSTACK_STUDIO_DRIVE": ""}, clear=False):
+                with mock.patch.object(os.path, "isdir", side_effect=lambda p: p == standard_vault):
+                    self.assertEqual(brain_scanner.resolve_drive_root(standard_vault), "")
+
+    def test_resolve_drive_root_allows_explicit_w_write_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            drive_root = os.path.join(tmp, "MyCloudDrive")
+            vault = os.path.join(drive_root, "W", "Write")
+            os.makedirs(vault)
+            with mock.patch.dict(os.environ, {"SUBSTACK_STUDIO_DRIVE": ""}, clear=False):
+                resolved = brain_scanner.resolve_drive_root(vault)
+                self.assertEqual(resolved, os.path.realpath(drive_root))
+
+    def test_is_sensitive_rel_path_blocks_private_and_hidden_paths(self) -> None:
+        blocked = [
+            "05_Knowledge_Base/Restricted/notes.md",
+            "05_Knowledge_Base/Personal_Records/tax.md",
+            "05_Knowledge_Base/People/alice.md",
+            "Journal/2026-12-29.md",
+            "Grades/fall.md",
+            "Roster/class.md",
+            "04_Archive/old.md",
+            "99_System/Publishing/publication-manager.json",
+            ".obsidian/workspace.json",
+            "02_Creation/.secret.md",
+            "01_Inbox/../04_Archive/old.md",
+        ]
+        for path in blocked:
+            with self.subTest(path=path):
+                self.assertTrue(brain_scanner.is_sensitive_rel_path(path))
+
+        allowed = [
+            "03_Outputs/Substack/my-draft.md",
+            "02_Creation/Concepts_&_Themes/Pages/idea.md",
+            "01_Inbox/Quick_Captures/thought.md",
+        ]
+        for path in allowed:
+            with self.subTest(path=path):
+                self.assertFalse(brain_scanner.is_sensitive_rel_path(path))
+
+
+class TestSubstackSyncSecurity(unittest.TestCase):
+    def test_get_json_refuses_non_https_urls(self) -> None:
+        status, data = substack_sync._get_json("http://example.com", "/api/v1/posts", sid="connect.sid=secret123456")
+        self.assertEqual(status, "error")
+        self.assertIsNone(data)
+
+    def test_fetch_substack_rejects_http_publication_url(self) -> None:
+        res = substack_sync.fetch_substack(force=True, publication_url="http://myblog.substack.com")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["published"], [])
+
+
+class TestYamlFrontmatterHardening(unittest.TestCase):
+    def test_update_frontmatter_strips_newlines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            drafts_dir = os.path.join(tmp, "03_Outputs", "Substack")
+            os.makedirs(drafts_dir)
+            draft_path = os.path.join(drafts_dir, "sample.md")
+            with open(draft_path, "w", encoding="utf-8") as f:
+                f.write("---\ntitle: Original\nstatus: draft\n---\n\nBody text.\n")
+
+            with mock.patch.object(server, "VAULT", os.path.realpath(tmp)), \
+                 mock.patch.object(server, "DRIVE_ROOT", ""), \
+                 mock.patch.object(server, "SUBSTACK_DRAFTS_DIR", os.path.realpath(drafts_dir)):
+                server._update_vault_frontmatter(
+                    "03_Outputs/Substack/sample.md",
+                    {"title": "Line1\ninjected_key: bad"},
+                )
+
+            with open(draft_path, encoding="utf-8") as f:
+                updated = f.read()
+            fm, body = brain_scanner.parse_frontmatter(updated)
+            self.assertNotIn("injected_key", fm)
+            self.assertEqual(fm["title"], "Line1 injected_key: bad")
+            self.assertIn("Body text.", body)
+
+
+class TestHttpServerSecurity(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="substack-studio-test-")
+        self.vault = os.path.realpath(os.path.join(self.tmpdir, "vault"))
+        self.outside = os.path.realpath(os.path.join(self.tmpdir, "outside"))
+        os.makedirs(os.path.join(self.vault, "03_Outputs", "Substack"))
+        os.makedirs(os.path.join(self.vault, "01_Inbox", "Quick_Captures"))
+        os.makedirs(os.path.join(self.vault, "04_Archive"))
+        os.makedirs(os.path.join(self.vault, "05_Knowledge_Base", "People"))
+        os.makedirs(os.path.join(self.vault, "Journal"))
+        os.makedirs(os.path.join(self.vault, ".obsidian"))
+        os.makedirs(self.outside)
+
+        with open(os.path.join(self.vault, "03_Outputs", "Substack", "draft.md"), "w", encoding="utf-8") as f:
+            f.write("---\ntitle: Public Draft\nstatus: draft\n---\n\nHello world.\n")
+        with open(os.path.join(self.vault, "04_Archive", "archived.md"), "w", encoding="utf-8") as f:
+            f.write("Archived secret.\n")
+        with open(os.path.join(self.vault, "05_Knowledge_Base", "People", "person.md"), "w", encoding="utf-8") as f:
+            f.write("Private person note.\n")
+        with open(os.path.join(self.vault, "Journal", "entry.md"), "w", encoding="utf-8") as f:
+            f.write("Private journal.\n")
+        with open(os.path.join(self.vault, ".obsidian", "app.json"), "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        with open(os.path.join(self.outside, "secret.txt"), "w", encoding="utf-8") as f:
+            f.write("TOP SECRET\n")
+        with open(os.path.join(self.vault, "03_Outputs", "Substack", "evil.sh"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho hi\n")
+        os.symlink(
+            os.path.join(self.outside, "secret.txt"),
+            os.path.join(self.vault, "01_Inbox", "Quick_Captures", "escape.md"),
+        )
+
+        self.patches = [
+            mock.patch.object(server, "VAULT", self.vault),
+            mock.patch.object(server, "DRIVE_ROOT", ""),
+            mock.patch.object(server, "PUB_DIR", os.path.join(self.vault, "99_System", "Publishing")),
+            mock.patch.object(server, "MANAGER_FILE", os.path.join(self.vault, "99_System", "Publishing", "publication-manager.json")),
+            mock.patch.object(server, "SYNDICATION_FILE", os.path.join(self.vault, "99_System", "Publishing", "syndication.json")),
+            mock.patch.object(server, "SUBSTACK_DRAFTS_DIR", os.path.join(self.vault, "03_Outputs", "Substack")),
+            mock.patch.object(server, "SUBSTACK_QUEUE_DIR", os.path.join(self.vault, "03_Outputs", "Substack", "Queue")),
+            mock.patch.object(server, "SUBSTACK_PUBLISHED_DIR", os.path.join(self.vault, "03_Outputs", "Substack", "Published")),
+        ]
+        for p in self.patches:
+            p.start()
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.StudioHandler)
+        self.port = self.httpd.server_port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+        for p in reversed(self.patches):
+            p.stop()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        hdrs = dict(headers or {})
+        hdrs.setdefault("Host", f"127.0.0.1:{self.port}")
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        return resp.status, resp_headers, data
+
+    def test_security_headers_present(self) -> None:
+        status, headers, _ = self._req("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("x-frame-options"), "DENY")
+        self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertIn("default-src 'self'", headers.get("content-security-policy", ""))
+
+    def test_dns_rebinding_host_blocked(self) -> None:
+        status, _, _ = self._req("GET", "/api/note?path=03_Outputs/Substack/draft.md", headers={"Host": "evil.example:47821"})
+        self.assertEqual(status, 403)
+
+    def test_api_note_allows_draft_and_blocks_private_traversal_and_symlinks(self) -> None:
+        st, _, data = self._req("GET", "/api/note?path=03_Outputs/Substack/draft.md")
+        self.assertEqual(st, 200)
+        self.assertIn("Hello world.", json.loads(data)["content"])
+
+        blocked_paths = [
+            "01_Inbox/../04_Archive/archived.md",
+            "05_Knowledge_Base/People/person.md",
+            "Journal/entry.md",
+            ".obsidian/app.json",
+            "01_Inbox/Quick_Captures/escape.md",
+            os.path.join(self.outside, "secret.txt"),
+        ]
+        for bad in blocked_paths:
+            with self.subTest(path=bad):
+                st, _, _ = self._req("GET", f"/api/note?path={bad}")
+                self.assertIn(st, (403, 404))
+
+    def test_post_csrf_protections(self) -> None:
+        payload = json.dumps({"id": "nonexistent"}).encode("utf-8")
+
+        # Missing/wrong Content-Type (simple cross-origin text/plain CSRF)
+        st, _, _ = self._req("POST", "/api/items/remove", body=payload, headers={"Content-Type": "text/plain"})
+        self.assertEqual(st, 415)
+
+        # Cross-origin Origin header
+        st, _, _ = self._req(
+            "POST",
+            "/api/items/remove",
+            body=payload,
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+        )
+        self.assertEqual(st, 403)
+
+        # Cross-site Sec-Fetch-Site header
+        st, _, _ = self._req(
+            "POST",
+            "/api/items/remove",
+            body=payload,
+            headers={"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(st, 403)
+
+        # Legitimate same-origin JSON POST succeeds
+        st, _, _ = self._req(
+            "POST",
+            "/api/items/remove",
+            body=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{self.port}",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        self.assertEqual(st, 200)
+
+    def test_api_open_blocks_outside_and_non_note_files(self) -> None:
+        hdrs = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+        with mock.patch.object(server, "_graphical_env", return_value=dict(os.environ)), \
+             mock.patch.object(server.subprocess, "Popen") as popen_mock:
+            # Outside vault
+            st, _, _ = self._req(
+                "POST",
+                "/api/open",
+                body=json.dumps({"target": os.path.join(self.outside, "secret.txt")}).encode(),
+                headers=hdrs,
+            )
+            self.assertEqual(st, 403)
+            popen_mock.assert_not_called()
+
+            # Executable script inside vault
+            st, _, _ = self._req(
+                "POST",
+                "/api/open",
+                body=json.dumps({"target": "03_Outputs/Substack/evil.sh"}).encode(),
+                headers=hdrs,
+            )
+            self.assertEqual(st, 403)
+            popen_mock.assert_not_called()
+
+            # Private Journal note inside vault
+            st, _, _ = self._req(
+                "POST",
+                "/api/open",
+                body=json.dumps({"target": "Journal/entry.md"}).encode(),
+                headers=hdrs,
+            )
+            self.assertEqual(st, 403)
+            popen_mock.assert_not_called()
+
+            # Valid vault markdown note succeeds
+            st, _, _ = self._req(
+                "POST",
+                "/api/open",
+                body=json.dumps({"target": "03_Outputs/Substack/draft.md"}).encode(),
+                headers=hdrs,
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(popen_mock.called)
+
+
+if __name__ == "__main__":
+    unittest.main()

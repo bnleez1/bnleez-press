@@ -1,6 +1,8 @@
 # Substack Studio — User Manual
 
-> A local-first Substack publication manager, editorial calendar, Markdown vault bridge, and Gemini Pro filter engine — built with Python's standard library and vanilla HTML/CSS/JS (zero external dependencies).
+> A local-first publication manager, editorial calendar, Markdown vault bridge, and Gemini Pro filter engine for Substack — built with Python's standard library and vanilla HTML/CSS/JS (zero external dependencies).
+>
+> **Disclaimer:** Substack Studio is an **independent, unofficial open-source project** and is **not** affiliated with, endorsed by, or sponsored by Substack Inc. "Substack" is a trademark of Substack Inc.
 
 ![Substack Studio — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/substack-studio.png)
 
@@ -262,6 +264,10 @@ Whenever `/api/state` runs, Substack Studio compares every pipeline card against
 - **Manual Override Protection:** If you intentionally move a `published` card back to an earlier stage (`drafting`, `ready`, etc.), Studio sets `ignoreAutoPublish: true` on that item so future syncs will not override your decision.
 
 ### Optional: Mirroring Live Substack Drafts
+
+> [!WARNING]
+> **Security & Terms of Service Notice:** `connect.sid` is a **full-access session cookie** for your Substack account (anyone with it can publish posts, view subscribers, and change account settings). Treat `~/.config/substack-studio/substack-cookie` like a password—never share, commit, or sync it to cloud storage. Additionally, using personal session cookies against Substack's undocumented endpoints may conflict with Substack's Terms of Use. This feature is **completely optional**; public post sync works without any cookie.
+
 To display your live Substack.com drafts in a quick-access strip above Studio:
 1. Open your Substack publication in your browser → DevTools → Application → Cookies → copy the value of `connect.sid`.
 2. Save it locally with strict `0600` permissions (never stored in your vault):
@@ -419,10 +425,10 @@ All endpoints are served exclusively on `http://127.0.0.1:47821` with `Cache-Con
 ## 12. Privacy, Security & Troubleshooting
 
 ### Privacy & Security Guarantees
-- **Loopback-Only Binding:** The HTTP server binds strictly to `127.0.0.1` and is never exposed to your LAN or the internet.
-- **Hard Privacy Firewall:** `brain_scanner.py` and `/api/note` strictly block reading or scanning `05_Knowledge_Base/Restricted/`, `05_Knowledge_Base/Personal_Records/`, `05_Knowledge_Base/People/`, `Journal/`, `Grades/`, `Roster/`, `04_Archive/`, `.obsidian/`, and hidden directories.
-- **Secret Isolation:** Cookie and API key files enforce `0600` permissions (`read_api_key()` and `read_cookie_status()` refuse world/group-readable files with status `insecure`). Gemini API keys are sent via the `x-goog-api-key` HTTP header, never in URL query strings.
-- **Minimal Gemini Context:** Only compact, non-restricted catalog metadata (titles, tags, pillars, word counts, short excerpts ≤ 140 chars) is sent during filter tailoring—never full private note bodies.
+- **Loopback-Only Binding & CSRF / DNS-Rebinding Protection:** The HTTP server binds strictly to `127.0.0.1`, validates the `Host` header (`127.0.0.1` / `localhost` only), rejects cross-origin `Origin` / `Referer` / `Sec-Fetch-Site` POST requests, requires `Content-Type: application/json`, and sets `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a strict `Content-Security-Policy`.
+- **Hard Privacy Firewall (Symlink- & Traversal-Safe):** `brain_scanner.py`, `/api/note`, and `/api/open` resolve `os.path.realpath` before validating boundaries. They strictly block reading, scanning, or opening anything outside the vault (or explicitly configured `SUBSTACK_STUDIO_DRIVE`), hidden (`.`-prefixed) files/directories, notes with `visibility: restricted`, and sensitive directories (`Restricted`, `Personal_Records`, `People`, `Journal`, `Grades`, `Roster`, `Rosters`, `04_Archive`, `99_System`, `.obsidian`, `.trash`, `.git`). `/api/open` restricts local files strictly to `.md`, `.markdown`, and `.txt` notes.
+- **Secret Isolation & HTTPS Enforcement:** Cookie and API key files enforce `0600` permissions (`read_api_key()` and `read_cookie_status()` refuse world/group-readable files with status `insecure`). Cookies are strictly refused over non-`https://` URLs. Gemini API keys are sent via the `x-goog-api-key` HTTP header, never in URL query strings.
+- **Minimal Gemini Context:** Only compact, non-restricted catalog metadata (titles, tags, pillars, word counts, short excerpts/notes ≤ 140 chars) is sent during filter tailoring—never full private note bodies. Note that unpublished draft titles and short working-note snippets *are* included when you run a Studio-tab Gemini query.
 
 ### Troubleshooting
 

@@ -190,14 +190,19 @@
     apiPost("/api/open", payload).catch(() => showToast(failMsg));
   }
 
+  function safeColor(color, fallback = "#89b4fa") {
+    const c = String(color || "").trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(c) ? c : fallback;
+  }
+
   function pillarColor(name) {
     const p = (state?.pillars || []).find((x) => x.name === name);
-    return p?.color || "#89b4fa";
+    return safeColor(p?.color, "#89b4fa");
   }
 
   function sectionColor(name) {
     const s = (state?.sections || []).find((x) => x.name === name);
-    return s?.color || "#94e2d5";
+    return safeColor(s?.color, "#94e2d5");
   }
 
   function shortDate(iso) {
@@ -584,7 +589,7 @@
     const pillarChips = (state.pillars || []).map((p) => {
       const cnt = state.analytics?.recent30dPillars?.[p.name] || 0;
       return `<div class="kpi-chip" title="Published in last 30 days">
-        <span class="kpi-dot" style="background:${esc(p.color)}"></span>
+        <span class="kpi-dot" style="background:${esc(safeColor(p.color))}"></span>
         <span class="kpi-lbl">${esc(p.name)}</span>
         <strong>${cnt}</strong>
       </div>`;
@@ -1669,7 +1674,7 @@
     $("#pillarsEditor").innerHTML = pillars.map((p, idx) => `
       <div class="tax-item" data-p-idx="${idx}">
         <div class="tax-row">
-          <input type="color" class="p-color" value="${esc(p.color || "#89b4fa")}" />
+          <input type="color" class="p-color" value="${esc(safeColor(p.color, "#89b4fa"))}" />
           <input type="text" class="p-name" value="${esc(p.name)}" placeholder="Pillar name" style="flex:1;font-weight:600;" />
           <input type="number" class="p-target" value="${Number(p.weeklyTarget || 1)}" min="0" max="14" style="width:62px;" title="Weekly target" />
           <button class="btn btn-ghost btn-sm p-del" title="Remove">✕</button>
@@ -1683,9 +1688,9 @@
     $("#sectionsEditor").innerHTML = sections.map((s, idx) => `
       <div class="tax-item" data-s-idx="${idx}">
         <div class="tax-row">
-          <input type="color" class="s-color" value="${esc(s.color || "#94e2d5")}" />
+          <input type="color" class="s-color" value="${esc(safeColor(s.color, "#94e2d5"))}" />
           <input type="text" class="s-name" value="${esc(s.name)}" placeholder="Substack section name" style="flex:1;font-weight:600;" />
-          <input type="text" class="s-subid" value="${s.substackSectionId ?? ""}" placeholder="Section ID" style="width:92px;" title="Optional Substack section_id" />
+          <input type="text" class="s-subid" value="${esc(s.substackSectionId ?? "")}" placeholder="Section ID" style="width:92px;" title="Optional Substack section_id" />
           <button class="btn btn-ghost btn-sm s-del" title="Remove">✕</button>
         </div>
         <div class="tax-row">
@@ -1861,11 +1866,12 @@
     })();
 
     $("#syncInfoBox").innerHTML = `
-      <div><strong>Publication:</strong> <code>${esc(state.publicationUrl)}</code> · <strong>Published synced:</strong> ${state.substack?.totalPublished || 0} items (public API + Notes)</div>
+      <div><strong>Publication:</strong> <code>${esc(state.publicationUrl)}</code> · <strong>Published synced:</strong> ${state.substack?.totalPublished || 0} items (read-only unofficial public JSON + Notes)</div>
       <div><strong>Vault Tracker File:</strong> <code>${esc(state.vaultPath)}/99_System/Publishing/publication-manager.json</code> (atomic writes, sync-safe)</div>
       <div><strong>Syndication File:</strong> <code>${esc(state.vaultPath)}/99_System/Publishing/syndication.json</code></div>
-      <div><strong>Optional Live Substack Drafts:</strong> To mirror drafts from Substack directly in the Pipeline bar, copy <code>connect.sid</code> from DevTools → Application → Cookies on <code>${esc(pubHost)}</code> and run:<br/>
+      <div><strong>Optional Live Substack Drafts (Advanced — Security &amp; ToS Notice):</strong> <code>connect.sid</code> is a <strong>full-access session cookie</strong> for your Substack account (treat it like a password; never sync, share, or commit it). Automated use of session cookies or undocumented endpoints may conflict with Substack’s Terms of Use. If you still choose to mirror your own live drafts locally, copy <code>connect.sid</code> from DevTools → Application → Cookies on <code>${esc(pubHost)}</code> and run:<br/>
       <code>(umask 077; mkdir -p ~/.config/substack-studio &amp;&amp; read -rs c &amp;&amp; printf '%s\\n' "$c" &gt; ~/.config/substack-studio/substack-cookie)</code></div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px;"><strong>Disclaimer:</strong> Substack Studio is an independent, unofficial open-source tool and is not affiliated with, endorsed by, or sponsored by Substack Inc. “Substack” is a trademark of Substack Inc.</div>
     `;
   }
 
