@@ -2,6 +2,8 @@
 
 A lightweight, local-first Substack publication manager and Markdown vault bridge (zero external Python dependencies).
 
+> **Full Documentation:** See **[USER_MANUAL.md](USER_MANUAL.md)** for a complete walkthrough of all 4 tabs, workflows, live auto-reconciliation, Gemini Pro filter tailoring, YAML frontmatter syncing, keyboard shortcuts, and the local HTTP API.
+
 ## Features
 
 - **Weekly Cadence Calendar, 3-State Queue, and 6-Stage Kanban:** Manage articles, Substack Notes, podcasts, videos, and live broadcasts from Idea → Outline → Drafting → Ready → Scheduled → Published.
