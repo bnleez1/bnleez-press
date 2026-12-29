@@ -542,10 +542,15 @@
   }
 
   // ---- Populate dynamic select dropdowns ----
+  function lensLabel() {
+    return state?.lensLabel || "Editorial Lens";
+  }
+
   function populateFilterSelects() {
     const pillars = state.pillars || [];
     const sections = state.sections || [];
     const sources = state.brain?.sources || [];
+    const lenses = state.ndaaStages || [];
 
     const fill = (id, items, allLabel) => {
       const el = $(id);
@@ -558,6 +563,7 @@
 
     fill("#pipePillar", pillars.map((p) => p.name), "All Pillars");
     fill("#pipeSection", sections.map((s) => s.name), "All Sections");
+    fill("#pipeNdaa", lenses, `All ${esc(lensLabel())}`);
     fill("#brainPillar", pillars.map((p) => p.name), "All Pillars");
     fill("#brainSource", sources, "All Vault Folders");
     fill("#pubPillar", pillars.map((p) => p.name), "All Pillars");
@@ -565,11 +571,18 @@
 
     const newPillar = $("#newPillar");
     const newSection = $("#newSection");
+    const newNdaa = $("#newNdaa");
+    const newLensLbl = $("#newLensLabel");
+    if (newLensLbl) newLensLbl.textContent = lensLabel();
     if (newPillar) {
       newPillar.innerHTML = pillars.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("");
     }
     if (newSection) {
       newSection.innerHTML = sections.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("");
+    }
+    if (newNdaa) {
+      newNdaa.innerHTML = `<option value="">None</option>` +
+        lenses.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join("");
     }
   }
 
@@ -1404,10 +1417,15 @@
       `<span class="pill pill-format-${esc(f)}">${esc(f)}</span>`
     ).join(" ");
 
+    const vaultLabel = (() => {
+      const vp = String(state.vaultPath || "").replace(/[\\/]+$/, "");
+      return vp ? vp.split(/[\\/]/).pop() : "Markdown Vault";
+    })();
+
     $("#brainBanner").innerHTML = `
       <div>
-        <div style="font-weight:700;font-size:13.5px;margin-bottom:3px;">Open Brain Idea Engine · Google Drive (<code>W/Write</code>)</div>
-        <div class="muted" style="font-size:12px;">Scanned <strong>${brain.scanned || 0}</strong> active notes across Quick Captures, Concepts &amp; Themes, Podcast Prep, Projects, and Course Modules.</div>
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:3px;">Open Brain Idea Engine · <code>${esc(vaultLabel)}</code></div>
+        <div class="muted" style="font-size:12px;">Scanned <strong>${brain.scanned || 0}</strong> active notes across Quick Captures, Concepts &amp; Themes, Podcast Prep, Projects, and Permanent Notes.</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span class="muted" style="font-size:11px;font-weight:700;">NEEDS LOVE NEXT:</span>
@@ -1501,8 +1519,8 @@
         subtitle: "",
         stage: createDraft ? "outline" : "idea",
         format: s.suggestedFormat || "article",
-        pillar: s.suggestedPillar || "Behind the Syllabus",
-        section: s.suggestedSection || "What Transfers",
+        pillar: s.suggestedPillar || state.pillars?.[0]?.name || "Core Essays",
+        section: s.suggestedSection || state.sections?.[0]?.name || "Main",
         ndaa: s.suggestedNdaa || "",
         sourcePath: s.relPath || s.path || "",
         notes: s.excerpt || "",
@@ -1551,7 +1569,7 @@
       renderBarChart("Business Pillar Balance", pillarEntries, pillarColor) +
       renderBarChart("Substack Sections", sectionEntries, sectionColor) +
       renderBarChart("Content Formats", formatEntries, (f) => fmtColors[f] || "#89b4fa") +
-      renderBarChart("NDAA Framework Lens", ndaaEntries, () => "#a6e3a1");
+      renderBarChart(lensLabel(), ndaaEntries, () => "#a6e3a1");
 
     const q = ($("#pubSearch").value || "").trim().toLowerCase();
     const fPillar = $("#pubPillar").value;
@@ -1602,7 +1620,7 @@
         </div>
         ${makeSelect("sel-pillar", pOpts, p.pillar)}
         ${makeSelect("sel-section", sOpts, p.section)}
-        ${makeSelect("sel-ndaa", state.ndaaStages, p.ndaa, "NDAA…")}
+        ${makeSelect("sel-ndaa", state.ndaaStages, p.ndaa, `${esc(lensLabel())}…`)}
         <div class="share-group">
           ${p.url ? `<button class="share-chip open-url-chip" data-open="${esc(p.url)}" title="Open ${esc(p.format)} in Substack via default browser">Substack ↗</button>` : ""}
           <button class="share-chip ${liDate ? "shared" : ""}" data-share-url="${esc(p.url)}" data-platform="linkedin" data-shared="${liDate ? "1" : ""}" data-title="${esc(p.title)}" title="${liDate ? "Click to undo LinkedIn share" : "Share on LinkedIn"}">
@@ -1949,7 +1967,7 @@
       <div class="field-grid-3">
         <label class="field"><span>Business Pillar</span><select id="drPillar">${pOpts}</select></label>
         <label class="field"><span>Substack Section</span><select id="drSection">${sOpts}</select></label>
-        <label class="field"><span>NDAA Lens</span><select id="drNdaa">${nOpts}</select></label>
+        <label class="field"><span>${esc(lensLabel())}</span><select id="drNdaa">${nOpts}</select></label>
       </div>
       <div class="field-grid-3">
         <label class="field"><span>Target Date</span><input type="date" id="drDate" value="${esc(it.targetDate || "")}" /></label>

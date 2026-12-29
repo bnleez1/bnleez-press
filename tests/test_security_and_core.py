@@ -105,6 +105,24 @@ class TestYamlFrontmatterHardening(unittest.TestCase):
             self.assertEqual(fm["title"], "Line1 injected_key: bad")
             self.assertIn("Body text.", body)
 
+    def test_config_driven_pillar_and_section_inference(self) -> None:
+        custom_pillars = [
+            {"name": "Alpha Strategy", "description": "Long-term product strategy and architecture"},
+            {"name": "Builder Logs", "description": "Weekly hands-on engineering experiments"},
+        ]
+        custom_sections = [
+            {"name": "Flagship"},
+            {"name": "Builder Logs"},
+            {"name": "Notes"},
+        ]
+        p = brain_scanner.infer_pillar("hands-on engineering experiments this week", [], pillars=custom_pillars)
+        self.assertEqual(p, "Builder Logs")
+        self.assertEqual(brain_scanner.infer_section(p, "article", sections=custom_sections), "Builder Logs")
+        self.assertEqual(brain_scanner.infer_section("Alpha Strategy", "article", sections=custom_sections), "Flagship")
+        self.assertEqual(brain_scanner.infer_section("Alpha Strategy", "note", sections=custom_sections), "Notes")
+        # Fallback when no keywords match must still belong to configured pillars
+        self.assertEqual(brain_scanner.infer_pillar("unrelated topic", [], pillars=custom_pillars), "Alpha Strategy")
+
 
 class TestHttpServerSecurity(unittest.TestCase):
     def setUp(self) -> None:

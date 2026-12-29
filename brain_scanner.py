@@ -114,25 +114,27 @@ def is_sensitive_rel_path(rel_path: str) -> bool:
     return False
 
 PILLAR_KEYWORDS: dict[str, list[str]] = {
-    "Behind the Syllabus": [
-        "syllabus", "syllabi", "curriculum", "course", "lesson", "pedagog",
-        "novice teacher", "teacher trainer", "teacher ed", "classroom",
-        "formative", "rubric", "instruction", "teaching", "seminar",
-        "module", "scaffolding", "assessment", "ndaa", "decision",
+    "Core Essays": [
+        "essay", "argument", "framework", "thesis", "strategy", "principle",
+        "analysis", "theory", "model", "decision", "perspective", "deep dive",
+        "reflection", "culture", "craft", "research", "policy",
     ],
-    "Student Voice & AI": [
-        "voice", "originality", "detector", "ai ", "genai", "prompt",
-        "academic writing", "paraphras", "hedging", "boosting", "plagiar",
-        "revision", "draft", "essay", "sentence", "clause", "toefl",
-        "student", "writer", "writing", "10/80/10", "llm", "chatgpt",
-        "gemini", "claude", "feedback",
+    "Guides & Craft": [
+        "guide", "how to", "tutorial", "playbook", "workflow", "checklist",
+        "template", "step", "practice", "method", "writing", "revision",
+        "draft", "feedback", "rubric", "example", "walkthrough", "tips",
     ],
     "Field Notes": [
-        "open brain", "obsidian", "workflow", "linux", "tool", "build",
-        "script", "automation", "teleprompter", "supabase", "google drive",
-        "sync", "terminal", "experiment", "field note", "recap", "podcast",
-        "obs", "audio", "studio", "github", "agent",
+        "open brain", "obsidian", "markdown", "linux", "tool", "build",
+        "script", "automation", "sync", "terminal", "experiment", "field note",
+        "recap", "podcast", "obs", "audio", "studio", "github", "agent", "note",
     ],
+}
+
+_PILLAR_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "your", "into",
+    "about", "more", "than", "their", "our", "all", "are", "not", "you",
+    "can", "will", "how", "why", "what", "when", "behind", "across",
 }
 
 NDAA_KEYWORDS: dict[str, list[str]] = {
@@ -217,21 +219,50 @@ def extract_excerpt(body: str, limit: int = 240) -> str:
     return joined
 
 
-def infer_pillar(text_lower: str, tags: list[str]) -> str:
+def _keywords_for_pillars(pillars: list[dict[str, Any]] | None) -> dict[str, list[str]]:
+    if not pillars:
+        return PILLAR_KEYWORDS
+    builtin_by_low = {k.lower(): v for k, v in PILLAR_KEYWORDS.items()}
+    out: dict[str, list[str]] = {}
+    for p in pillars:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name") or "").strip()
+        if not name:
+            continue
+        kws: list[str] = []
+        if isinstance(p.get("keywords"), list):
+            kws.extend(str(k).strip().lower() for k in p["keywords"] if str(k).strip())
+        if name.lower() in builtin_by_low:
+            kws.extend(builtin_by_low[name.lower()])
+        desc_blob = f"{name} {p.get('description') or ''}".lower()
+        for tok in re.findall(r"[a-z0-9]{3,}", desc_blob):
+            if tok not in _PILLAR_STOPWORDS:
+                kws.append(tok)
+        # Deduplicate preserving order
+        seen: set[str] = set()
+        out[name] = [k for k in kws if not (k in seen or seen.add(k))]
+    return out or PILLAR_KEYWORDS
+
+
+def infer_pillar(text_lower: str, tags: list[str], pillars: list[dict[str, Any]] | None = None) -> str:
+    kw_map = _keywords_for_pillars(pillars)
     blob = text_lower + " " + " ".join(t.lower() for t in tags)
     scores: dict[str, int] = {}
-    for pillar, kws in PILLAR_KEYWORDS.items():
+    for pillar, kws in kw_map.items():
         scores[pillar] = sum(1 for kw in kws if kw in blob)
     best_pillar = max(scores, key=lambda k: scores[k])
     if scores[best_pillar] == 0:
-        return "Behind the Syllabus"
+        return next(iter(kw_map.keys()), "Core Essays")
     return best_pillar
 
 
-def infer_ndaa(text_lower: str, tags: list[str]) -> str:
+def infer_ndaa(text_lower: str, tags: list[str], lenses: list[str] | None = None) -> str:
     blob = text_lower + " " + " ".join(t.lower() for t in tags)
+    allowed = [str(x).strip() for x in (lenses or list(NDAA_KEYWORDS.keys())) if str(x).strip()]
     best, best_score = "", 0
-    for stage, kws in NDAA_KEYWORDS.items():
+    for stage in allowed:
+        kws = NDAA_KEYWORDS.get(stage) or [stage.lower()]
         sc = sum(1 for kw in kws if kw in blob)
         if sc > best_score:
             best, best_score = stage, sc
@@ -251,12 +282,29 @@ def infer_format(source_bucket: str, word_count: int, text_lower: str, tags: lis
     return "article"
 
 
-def infer_section(pillar: str, fmt: str) -> str:
+def infer_section(pillar: str, fmt: str, sections: list[dict[str, Any]] | None = None) -> str:
+    sec_names = [
+        str(s.get("name") or "").strip()
+        for s in (sections or [])
+        if isinstance(s, dict) and str(s.get("name") or "").strip()
+    ]
     if fmt == "note":
+        for name in sec_names:
+            if name.lower() == "notes":
+                return name
         return "Notes"
-    if pillar == "Field Notes":
-        return "Field Notes & Tools"
-    return "What Transfers"
+    pillar_low = (pillar or "").strip().lower()
+    if pillar_low and sec_names:
+        for name in sec_names:
+            nl = name.lower()
+            if nl == pillar_low or pillar_low in nl or nl in pillar_low:
+                return name
+    for name in sec_names:
+        if name.lower() != "notes":
+            return name
+    if pillar_low == "field notes":
+        return "Field Notes"
+    return "Main"
 
 
 def stable_id(prefix: str, key: str) -> str:
@@ -292,6 +340,9 @@ def scan_open_brain(
     limit: int = 80,
     drive_root: str | None = None,
     extra_dirs: list[str] | None = None,
+    pillars: list[dict[str, Any]] | None = None,
+    sections: list[dict[str, Any]] | None = None,
+    lenses: list[str] | None = None,
 ) -> dict[str, Any]:
     """Scan Open Brain folders + topics.json and return scored idea suggestions."""
     existing_titles = existing_titles or set()
@@ -310,7 +361,7 @@ def scan_open_brain(
     now = time.time()
 
     # Determine under-served pillars & formats to boost gap-filling suggestions
-    all_pillars = list(PILLAR_KEYWORDS.keys())
+    all_pillars = list(_keywords_for_pillars(pillars).keys())
     min_pillar_count = min((pillar_counts.get(p, 0) for p in all_pillars), default=0)
     underserved_pillars = {p for p in all_pillars if pillar_counts.get(p, 0) <= min_pillar_count + 1}
 
@@ -370,7 +421,7 @@ def scan_open_brain(
             "Quick Captures": 12.0,
             "Projects": 9.0,
             "Concepts & Themes": 8.0,
-            "Course Modules": 7.0,
+            "Extra Sources": 7.0,
             "Permanent Notes": 6.0,
         }.get(source_bucket, 5.0)
 
@@ -445,8 +496,8 @@ def scan_open_brain(
                     except OSError:
                         pass
                 blob = (title + " " + excerpt).lower()
-                pillar = infer_pillar(blob, tags)
-                ndaa = infer_ndaa(blob, tags)
+                pillar = infer_pillar(blob, tags, pillars=pillars)
+                ndaa = infer_ndaa(blob, tags, lenses=lenses)
                 add_candidate(
                     path=full,
                     rel_path=rel,
@@ -456,7 +507,7 @@ def scan_open_brain(
                     fmt=fmt,
                     pillar=pillar,
                     ndaa=ndaa,
-                    section=infer_section(pillar, fmt),
+                    section=infer_section(pillar, fmt, sections=sections),
                     tags=tags,
                     mtime=mtime,
                     word_count=words,
@@ -542,10 +593,10 @@ def scan_open_brain(
                 continue
             tags = [str(t) for t in fm["tags"]] if isinstance(fm.get("tags"), list) else []
             blob = (title + " " + excerpt + " " + body[:1200]).lower()
-            pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags)
-            ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags)
+            pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags, pillars=pillars)
+            ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags, lenses=lenses)
             fmt = str(fm.get("content_type") or "").strip().lower() or infer_format(bucket, words, blob, tags)
-            section = str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt)
+            section = str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt, sections=sections)
             try:
                 if is_drive_spoke:
                     rel_path = "drive:" + os.path.relpath(full, resolved_drive).replace(os.sep, "/")

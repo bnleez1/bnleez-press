@@ -32,6 +32,7 @@ from brain_scanner import (
     infer_format,
     infer_ndaa,
     infer_pillar,
+    infer_section,
     is_sensitive_rel_path,
     normalize_title,
     parse_frontmatter,
@@ -139,6 +140,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "publishedMeta": {},
     "dismissedSuggestions": [],
     "extraScanDirs": [],
+    "seriesRoutes": {},
+    "lensLabel": "Editorial Lens",
+    "lenses": list(NDAA_STAGES),
     "geminiSettings": {
         "mode": "auto",
         "model": GEMINI_DEFAULT_MODEL,
@@ -852,7 +856,30 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
     _atomic_write_text(real_target, new_raw)
 
 
-def _create_vault_draft(item: dict[str, Any]) -> str:
+def _default_pillar_name(cfg: dict[str, Any] | None = None) -> str:
+    pillars = (cfg or {}).get("pillars") if isinstance(cfg, dict) else None
+    if isinstance(pillars, list):
+        for p in pillars:
+            if isinstance(p, dict) and str(p.get("name") or "").strip():
+                return str(p["name"]).strip()
+    return DEFAULT_CONFIG["pillars"][0]["name"]
+
+
+def _default_section_name(cfg: dict[str, Any] | None = None, fmt: str = "article") -> str:
+    sections = (cfg or {}).get("sections") if isinstance(cfg, dict) else None
+    return infer_section("", fmt, sections=sections if isinstance(sections, list) else DEFAULT_CONFIG["sections"])
+
+
+def _configured_lenses(cfg: dict[str, Any] | None = None) -> list[str]:
+    raw = (cfg or {}).get("lenses") if isinstance(cfg, dict) else None
+    if isinstance(raw, list):
+        cleaned = [str(x).strip() for x in raw if str(x).strip()]
+        if cleaned:
+            return cleaned
+    return list(NDAA_STAGES)
+
+
+def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None) -> str:
     """Copy-and-compile a Substack draft .md inside 03_Outputs/Substack/ (or Queue/).
 
     If item['sourcePath'] points to an existing vault note (e.g. Concepts_&_Themes/Pages/),
@@ -872,10 +899,18 @@ def _create_vault_draft(item: dict[str, Any]) -> str:
         except OSError:
             src_fm, src_body = {}, ""
 
-    # Route queued/outlined items from Pages into Queue/; active drafts into 03_Outputs/Substack/ root
+    # Route queued/outlined items from source notes into Queue/ (using optional seriesRoutes tag mapping)
     if stage in ("idea", "outline") and src_portable:
         src_tags_low = {str(t).lower() for t in (src_fm.get("tags") or []) if isinstance(src_fm.get("tags"), list)}
-        subdir = os.path.join(SUBSTACK_QUEUE_DIR, "TOEFL_Grammar" if "toefl-grammar" in src_tags_low else "Standalone")
+        series_routes = (cfg or {}).get("seriesRoutes") if isinstance(cfg, dict) else {}
+        routed_folder = "Standalone"
+        if isinstance(series_routes, dict):
+            for tag_key, folder_name in series_routes.items():
+                clean_folder = re.sub(r'[<>:"/\\|?*\x00-\x1f.]', "", str(folder_name or "")).strip()
+                if clean_folder and str(tag_key or "").strip().lower() in src_tags_low:
+                    routed_folder = clean_folder
+                    break
+        subdir = os.path.join(SUBSTACK_QUEUE_DIR, routed_folder)
     else:
         subdir = SUBSTACK_DRAFTS_DIR
 
@@ -892,10 +927,11 @@ def _create_vault_draft(item: dict[str, Any]) -> str:
     title = _clean_yaml_scalar(item.get("title") or src_fm.get("title") or "Untitled").replace('"', '\\"')
     subtitle = _clean_yaml_scalar(item.get("subtitle") or src_fm.get("subtitle") or "").replace('"', '\\"')
     summary = _clean_yaml_scalar(src_fm.get("summary") or item.get("subtitle") or extract_excerpt(src_body, 180) or "").replace('"', '\\"')
-    pillar = _clean_yaml_scalar(item.get("pillar") or "Behind the Syllabus").replace('"', '\\"')
-    section = _clean_yaml_scalar(item.get("section") or "What Transfers").replace('"', '\\"')
+    pillar = _clean_yaml_scalar(item.get("pillar") or _default_pillar_name(cfg)).replace('"', '\\"')
     fmt = _clean_yaml_scalar(item.get("format") or "article")
+    section = _clean_yaml_scalar(item.get("section") or _default_section_name(cfg, fmt)).replace('"', '\\"')
     ndaa = _clean_yaml_scalar(item.get("ndaa") or "").replace('"', '\\"')
+    audience = _clean_yaml_scalar(item.get("audience") or src_fm.get("audience") or "").replace('"', '\\"')
     target_date_val = _clean_yaml_scalar(item.get("targetDate") or "").replace('"', '\\"')
     substack_url_val = _clean_yaml_scalar(item.get("substackUrl") or "").replace('"', '\\"')
     src_note_name = _clean_yaml_scalar(os.path.splitext(os.path.basename(src_abs))[0] if src_abs else "")
@@ -916,8 +952,8 @@ def _create_vault_draft(item: dict[str, Any]) -> str:
             ts = str(t).strip()
             if ts and ts.lower() != "null" and ts not in tags:
                 tags.append(ts)
-    if ndaa and f"NDAA-{ndaa}" not in tags:
-        tags.append(f"NDAA-{ndaa}")
+    if ndaa and f"lens-{ndaa.lower()}" not in {t.lower() for t in tags} and f"ndaa-{ndaa.lower()}" not in {t.lower() for t in tags}:
+        tags.append(f"lens-{ndaa.lower()}")
 
     lines = [
         "---",
@@ -935,12 +971,13 @@ def _create_vault_draft(item: dict[str, Any]) -> str:
         f'subtitle: "{subtitle}"',
         f'pillar: "{pillar}"',
         f'ndaa: "{ndaa}"',
-        "audience: educators",
         f'newsletter_section: "{section}"',
         f'target_date: "{target_date_val}"',
         f'substack_url: "{substack_url_val}"',
         "workflow: write-first",
     ]
+    if audience:
+        lines.insert(15, f'audience: "{audience}"')
     if src_note_name:
         lines.append("source_notes:")
         lines.append(f'  - "[[{src_note_name}]]"')
@@ -1188,9 +1225,9 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
             fmt = str(fm.get("content_type") or "").strip().lower()
             if fmt not in FORMATS:
                 fmt = infer_format("Substack Drafts", len(body.split()), blob, tags)
-            pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags)
-            section = str(fm.get("newsletter_section") or "").strip() or ("Notes" if fmt == "note" else "What Transfers")
-            ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags)
+            pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags, pillars=cfg.get("pillars"))
+            section = str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt, sections=cfg.get("sections"))
+            ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags, lenses=_configured_lenses(cfg))
             default_status = "outline" if queue_group != "Active" else "draft"
             stage = _status_to_stage(str(fm.get("status") or default_status))
             draft_url = str(fm.get("substack_draft_url") or fm.get("substack_url") or "").strip()
@@ -1287,9 +1324,9 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
         kind = p.get("kind") or "article"
         blob = (title + " " + subtitle).lower()
 
-        pillar = meta.get("pillar") or infer_pillar(blob, [])
+        pillar = meta.get("pillar") or infer_pillar(blob, [], pillars=cfg.get("pillars"))
         section = meta.get("section") or _section_name_by_substack_id(cfg, p.get("sectionId"), kind)
-        ndaa = meta.get("ndaa") or infer_ndaa(blob, [])
+        ndaa = meta.get("ndaa") or infer_ndaa(blob, [], lenses=_configured_lenses(cfg))
         shares = synd_posts.get(url) or {}
 
         enriched = {
@@ -1440,6 +1477,9 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
             limit=80,
             drive_root=DRIVE_ROOT,
             extra_dirs=extra_scan_dirs,
+            pillars=cfg.get("pillars"),
+            sections=cfg.get("sections"),
+            lenses=_configured_lenses(cfg),
         )
         _BRAIN_CACHE["t"] = now
         _BRAIN_CACHE["data"] = brain
@@ -1477,7 +1517,8 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
         "vaultPath": VAULT,
         "stages": STAGES,
         "formats": FORMATS,
-        "ndaaStages": NDAA_STAGES,
+        "lensLabel": str(cfg.get("lensLabel") or "Editorial Lens").strip() or "Editorial Lens",
+        "ndaaStages": _configured_lenses(cfg),
         "pillars": cfg.get("pillars", []),
         "sections": cfg.get("sections", []),
         "items": response_items,
@@ -1636,43 +1677,44 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return
             create_md = bool(body.get("createVaultDraft", False))
             item_id = f"item_{int(time.time() * 1000)}"
-            item: dict[str, Any] = {
-                "id": item_id,
-                "title": title[:160],
-                "subtitle": str(body.get("subtitle") or "").strip()[:240],
-                "stage": body.get("stage") if body.get("stage") in STAGES else "idea",
-                "format": body.get("format") if body.get("format") in FORMATS else "article",
-                "pillar": str(body.get("pillar") or "Behind the Syllabus"),
-                "section": str(body.get("section") or "What Transfers"),
-                "ndaa": str(body.get("ndaa") or ""),
-                "targetDate": str(body.get("targetDate") or "").strip(),
-                "substackUrl": str(body.get("substackUrl") or "").strip(),
-                "vaultPath": _to_portable_path(str(body.get("vaultPath") or "").strip()),
-                "sourcePath": _to_portable_path(str(body.get("sourcePath") or "").strip()),
-                "notes": str(body.get("notes") or "").strip(),
-                "wordCount": 0,
-                "checklist": {},
-                "spinoffs": body.get("spinoffs") if isinstance(body.get("spinoffs"), dict) else {},
-                "createdAt": datetime.date.today().isoformat(),
-                "updatedAt": int(time.time()),
-            }
-            if create_md and not item["vaultPath"]:
-                if item["stage"] == "idea":
-                    item["stage"] = "outline"
-                item["vaultPath"] = _create_vault_draft(item)
-                item["queueGroup"] = _queue_group_for_rel(item["vaultPath"])
-                abs_new = _resolve_portable_path(item["vaultPath"])
-                if os.path.isfile(abs_new):
-                    try:
-                        with open(abs_new, encoding="utf-8", errors="ignore") as nf:
-                            _, nb = parse_frontmatter(nf.read())
-                        item["wordCount"] = len(nb.split())
-                    except OSError:
-                        pass
-            elif item["vaultPath"]:
-                item["queueGroup"] = _queue_group_for_rel(item["vaultPath"])
             with _STATE_LOCK:
                 cfg = _load_manager()
+                fmt_val = body.get("format") if body.get("format") in FORMATS else "article"
+                item: dict[str, Any] = {
+                    "id": item_id,
+                    "title": title[:160],
+                    "subtitle": str(body.get("subtitle") or "").strip()[:240],
+                    "stage": body.get("stage") if body.get("stage") in STAGES else "idea",
+                    "format": fmt_val,
+                    "pillar": str(body.get("pillar") or "").strip() or _default_pillar_name(cfg),
+                    "section": str(body.get("section") or "").strip() or _default_section_name(cfg, fmt_val),
+                    "ndaa": str(body.get("ndaa") or ""),
+                    "targetDate": str(body.get("targetDate") or "").strip(),
+                    "substackUrl": str(body.get("substackUrl") or "").strip(),
+                    "vaultPath": _to_portable_path(str(body.get("vaultPath") or "").strip()),
+                    "sourcePath": _to_portable_path(str(body.get("sourcePath") or "").strip()),
+                    "notes": str(body.get("notes") or "").strip(),
+                    "wordCount": 0,
+                    "checklist": {},
+                    "spinoffs": body.get("spinoffs") if isinstance(body.get("spinoffs"), dict) else {},
+                    "createdAt": datetime.date.today().isoformat(),
+                    "updatedAt": int(time.time()),
+                }
+                if create_md and not item["vaultPath"]:
+                    if item["stage"] == "idea":
+                        item["stage"] = "outline"
+                    item["vaultPath"] = _create_vault_draft(item, cfg=cfg)
+                    item["queueGroup"] = _queue_group_for_rel(item["vaultPath"])
+                    abs_new = _resolve_portable_path(item["vaultPath"])
+                    if os.path.isfile(abs_new):
+                        try:
+                            with open(abs_new, encoding="utf-8", errors="ignore") as nf:
+                                _, nb = parse_frontmatter(nf.read())
+                            item["wordCount"] = len(nb.split())
+                        except OSError:
+                            pass
+                elif item["vaultPath"]:
+                    item["queueGroup"] = _queue_group_for_rel(item["vaultPath"])
                 cfg["items"].insert(0, item)
                 _save_manager(cfg)
             self._send_json({"ok": True, "item": item}, 201)
@@ -1699,7 +1741,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         found["publishedDate"] = datetime.date.today().isoformat()
                 found["updatedAt"] = int(time.time())
                 if body.get("createVaultDraft") and not found.get("vaultPath"):
-                    found["vaultPath"] = _create_vault_draft(found)
+                    found["vaultPath"] = _create_vault_draft(found, cfg=cfg)
                     found["queueGroup"] = _queue_group_for_rel(found["vaultPath"])
                 if found.get("vaultPath"):
                     _update_vault_frontmatter(found["vaultPath"], found)

@@ -146,7 +146,7 @@ Switch layouts anytime using the **`Calendar` | `Queue` | `Kanban`** mode switch
 
 #### Studio Filter Bar
 - **Text search:** Matches title, subtitle, working notes, pillar, and section.
-- **Structured dropdowns:** `All Pillars`, `All Sections`, `All Formats` (`article`, `note`, `podcast`, `video`, `live`), and `All NDAA` (`Notice`, `Decide`, `Assess`, `Adapt`).
+- **Structured dropdowns:** `All Pillars`, `All Sections`, `All Formats` (`article`, `note`, `podcast`, `video`, `live`), and **`All Editorial Lens`** (an optional 4-stage reflective writing lens: `Notice`, `Decide`, `Assess`, `Adapt` — customizable via `lensLabel` and `lenses` in `publication-manager.json`).
 - **`✓ Published (N)` Toggle Pill:** Visible in `Calendar` and `Queue` modes (enabled by default). Toggles the **Published on Substack** shelf below your Active Queue so published drafts stay visible for post-publish spin-off tracking instead of disappearing silently.
 
 #### Calendar Mode (Default)
@@ -206,8 +206,8 @@ Continuously scans your Markdown vault (read-only) to surface untapped writing i
 
 ### Tab 3: Published & Analytics
 
-- **4 Balance Bar Charts:** Real-time breakdown across **Business Pillars**, **Substack Sections**, **Content Formats**, and **NDAA Framework Lens**.
-- **Searchable Archive:** Every synced Substack post and Note appears in a sortable table with inline dropdowns to override auto-inferred **Pillar**, **Section**, and **NDAA Lens** (saved to `publishedMeta`).
+- **4 Balance Bar Charts:** Real-time breakdown across **Business Pillars**, **Substack Sections**, **Content Formats**, and **Editorial Lens** (`Notice / Decide / Assess / Adapt`, or your custom `lenses`).
+- **Searchable Archive:** Every synced Substack post and Note appears in a sortable table with inline dropdowns to override auto-inferred **Pillar**, **Section**, and **Editorial Lens** (saved to `publishedMeta`).
 - **Syndication Share Tracking (`LinkedIn` & `X`):**
   1. Click **`LinkedIn`** or **`X`** to open a pre-filled share composer in your browser.
   2. A **`✓ Mark`** chip appears next to the button—click it once posted to record the share date in `99_System/Publishing/syndication.json`.
@@ -231,7 +231,7 @@ Click any card in Calendar, Queue, Kanban, or the Published shelf to open the sl
 - **Live Status Banner (Top):**
   - If `published`: Emerald banner showing **`✓ Published on Substack · <date>`** (plus auto-sync match reason if auto-reconciled) and **`Open Live Post ↗`**.
   - If unpublished with a fuzzy live match: Emerald **`✦ Live Post Detected on Substack`** banner with **`View Live ↗`** and 1-click **`Mark Published ✓`**.
-- **Metadata Fields:** Title, Subtitle/Hook, Stage, Format, Pillar, Section, NDAA Lens, **Target Date**, **Published Date**, Substack URL (with live `Open ↗` button), and Working Outline & Notes.
+- **Metadata Fields:** Title, Subtitle/Hook, Stage, Format, Pillar, Section, Editorial Lens, **Target Date**, **Published Date**, Substack URL (with live `Open ↗` button), and Working Outline & Notes.
 - **Anchor Pack Spin-Offs:** Checkboxes for `Note`, `Podcast`, `Video`, and `Syndicated`.
 - **Format-Specific Pre-Publish Checklists:** Tailored checklists automatically adapt to `article`, `note`, `podcast`, `video`, or `live`.
 - **Vault & Substack Actions:**
@@ -375,7 +375,7 @@ If a draft links to an upstream source note via `source_notes: ["[[Note Name]]"]
 
 | File | Synced Across PCs? | Purpose |
 | :--- | :---: | :--- |
-| `<VAULT>/99_System/Publishing/publication-manager.json` | Yes (with vault) | Pipeline cards, pillars, sections, `publishedMeta`, `geminiSettings` (mode/model only), `filterPresets`, `archivedItems`. |
+| `<VAULT>/99_System/Publishing/publication-manager.json` | Yes (with vault) | Pipeline cards, pillars, sections, `publishedMeta`, `geminiSettings` (mode/model only), `filterPresets`, `archivedItems`, plus optional `lensLabel`, `lenses`, and `seriesRoutes` (tag → `Queue/<Folder>` mapping). |
 | `<VAULT>/99_System/Publishing/syndication.json` | Yes (with vault) | LinkedIn and X share dates. |
 | `~/.config/substack-studio/gemini-key` (`0600`) | **No (local only)** | Optional Gemini API key. |
 | `~/.config/substack-studio/substack-cookie` (`0600`) | **No (local only)** | Optional Substack `connect.sid` cookie. |

@@ -82,11 +82,11 @@
             <option value="live">Live</option>
           </select>
           <select id="pipeNdaa" class="filter-select">
-            <option value="">All NDAA</option>
-            <option value="Notice">N · Notice</option>
-            <option value="Decide">D · Decide</option>
-            <option value="Assess">A · Assess</option>
-            <option value="Adapt">A · Adapt</option>
+            <option value="">All Lenses</option>
+            <option value="Notice">Notice</option>
+            <option value="Decide">Decide</option>
+            <option value="Assess">Assess</option>
+            <option value="Adapt">Adapt</option>
           </select>
           <button type="button" id="btnTogglePublished" class="toggle-pill active" title="Show or hide published articles inside Studio">
             <span>✓ Published</span>
@@ -97,7 +97,7 @@
         <div id="liveDraftsStrip" class="live-drafts-strip hidden"></div>
         <div class="gemini-bar" data-gem-scope="pipeline">
           <span class="gemini-badge" title="Powered by Gemini Pro">✦ Gemini Pro</span>
-          <input type="text" class="gemini-input" id="gemInput-pipeline" placeholder="Tailor Studio filters… e.g. unscheduled Student Voice articles under 1000 words, or TOEFL grammar outlines" />
+          <input type="text" class="gemini-input" id="gemInput-pipeline" placeholder="Tailor Studio filters… e.g. unscheduled Core Essays articles under 1000 words, or podcast outlines" />
           <button type="button" class="btn btn-gemini btn-sm" data-gem-run="pipeline">✦ Tailor Filters</button>
           <button type="button" class="btn btn-ghost btn-sm" data-gem-save="pipeline" title="Save current filters as a reusable preset">+ Save Preset</button>
           <button type="button" class="btn btn-ghost btn-sm hidden" data-gem-clear="pipeline">Clear</button>
@@ -128,7 +128,7 @@
         </div>
         <div class="gemini-bar" data-gem-scope="brain">
           <span class="gemini-badge" title="Powered by Gemini Pro">✦ Gemini Pro</span>
-          <input type="text" class="gemini-input" id="gemInput-brain" placeholder="Tailor Open Brain ideas… e.g. rich notes for thesis writers struggling with academic voice, or quick Substack Notes" />
+          <input type="text" class="gemini-input" id="gemInput-brain" placeholder="Tailor Open Brain ideas… e.g. rich notes over 500 words about workflow craft, or quick Substack Notes" />
           <button type="button" class="btn btn-gemini btn-sm" data-gem-run="brain">✦ Tailor Filters</button>
           <button type="button" class="btn btn-ghost btn-sm" data-gem-save="brain" title="Save current filters as a reusable preset">+ Save Preset</button>
           <button type="button" class="btn btn-ghost btn-sm hidden" data-gem-clear="brain">Clear</button>
@@ -156,7 +156,7 @@
         </div>
         <div class="gemini-bar" data-gem-scope="published">
           <span class="gemini-badge" title="Powered by Gemini Pro">✦ Gemini Pro</span>
-          <input type="text" class="gemini-input" id="gemInput-published" placeholder="Tailor published archive… e.g. Field Notes articles not yet shared on LinkedIn, or podcasts about thesis writing" />
+          <input type="text" class="gemini-input" id="gemInput-published" placeholder="Tailor published archive… e.g. Field Notes articles not yet shared on LinkedIn, or recent podcasts" />
           <button type="button" class="btn btn-gemini btn-sm" data-gem-run="published">✦ Tailor Filters</button>
           <button type="button" class="btn btn-ghost btn-sm" data-gem-save="published" title="Save current filters as a reusable preset">+ Save Preset</button>
           <button type="button" class="btn btn-ghost btn-sm hidden" data-gem-clear="published">Clear</button>
@@ -173,7 +173,7 @@
             <div class="tax-header">
               <div>
                 <h2>Business Pillars</h2>
-                <p class="muted">Track strategic balance across your teaching &amp; brand positioning.</p>
+                <p class="muted">Track strategic balance across your editorial themes &amp; brand positioning.</p>
               </div>
               <button class="btn btn-primary btn-sm" id="btnAddPillar">+ Add Pillar</button>
             </div>
@@ -241,7 +241,7 @@
     <form id="newItemForm" class="modal-body">
       <label class="field">
         <span>Title *</span>
-        <input type="text" id="newTitle" required placeholder="e.g., Why Novice Teachers Over-Prompt Before Diagnosing Student Writing" />
+        <input type="text" id="newTitle" required placeholder="e.g., Why Local-First Publishing Beats Platform Lock-In" />
       </label>
       <label class="field">
         <span>Subtitle / Hook</span>
@@ -279,13 +279,13 @@
           <select id="newSection"></select>
         </label>
         <label class="field">
-          <span>NDAA Lens</span>
+          <span id="newLensLabel">Editorial Lens</span>
           <select id="newNdaa">
             <option value="">None</option>
-            <option value="Notice">N · Notice</option>
-            <option value="Decide">D · Decide</option>
-            <option value="Assess">A · Assess</option>
-            <option value="Adapt">A · Adapt</option>
+            <option value="Notice">Notice</option>
+            <option value="Decide">Decide</option>
+            <option value="Assess">Assess</option>
+            <option value="Adapt">Adapt</option>
           </select>
         </label>
       </div>

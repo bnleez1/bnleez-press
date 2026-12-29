@@ -591,8 +591,8 @@ def tailor_filters(
         "- `published` must be \"\", \"published\", or \"unpublished\".\n"
         "- `unsharedOn` (published scope only) must be \"\", \"linkedin\", \"x\", or \"any\" (missing either LinkedIn or X).\n"
         "- Set `search` to \"\" when `useSemanticIds` is true so substring search doesn't accidentally hide semantic matches.\n"
-        "- If the query is purely structural (e.g. 'all podcasts in Behind the Syllabus'), set `useSemanticIds` to false and `matchedIds` to [].\n"
-        "- If the query asks for a topic, audience, angle, or recommendation (e.g. 'best TOEFL grammar drafts for thesis writers' or 'quick notes about AI judgment'), set `useSemanticIds` to true, include every relevant item ID from the catalog in `matchedIds` (ranked best-first), and give each one a brief `reasons` entry."
+        "- If the query is purely structural (e.g. 'all podcasts in Core Essays'), set `useSemanticIds` to false and `matchedIds` to [].\n"
+        "- If the query asks for a topic, audience, angle, or recommendation (e.g. 'best workflow guides for independent writers' or 'quick notes about creative judgment'), set `useSemanticIds` to true, include every relevant item ID from the catalog in `matchedIds` (ranked best-first), and give each one a brief `reasons` entry."
     )
 
     user_prompt = json.dumps(
