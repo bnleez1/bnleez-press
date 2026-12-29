@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Substack Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">✦</div>
+        <div class="brand-text">
+          <div class="brand-title">Substack Studio</div>
+          <div class="brand-sub" id="pubSubtitle">Local Publication Manager</div>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-view="pipeline" role="tab">
+          <span>Studio</span>
+          <span class="tab-badge" id="badgePipeline">0</span>
+        </button>
+        <button class="tab" data-view="brain" role="tab">
+          <span>Open Brain Ideas</span>
+          <span class="tab-badge" id="badgeBrain">0</span>
+        </button>
+        <button class="tab" data-view="published" role="tab">
+          <span>Published &amp; Analytics</span>
+          <span class="tab-badge" id="badgePublished">0</span>
+        </button>
+        <button class="tab" data-view="taxonomy" role="tab">
+          <span>Pillars &amp; Sections</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="substack-quick-menu">
+          <button class="btn btn-ghost" id="btnSubstackMenu" title="Open Substack pages">Substack ↗ ▾</button>
+          <div class="dropdown-menu hidden" id="substackDropdown">
+            <button data-open-pub="/publish/post?type=newsletter">New Article / Post ↗</button>
+            <button data-open-pub="/publish/post?type=podcast">New Podcast Episode ↗</button>
+            <button data-open-pub="/publish/post?type=video">New Video Post ↗</button>
+            <button data-open="https://substack.com/notes">New Substack Note ↗</button>
+            <div class="dropdown-sep"></div>
+            <button data-open-pub="/publish/posts/drafts">Substack Drafts ↗</button>
+            <button data-open-pub="/publish/posts/scheduled">Scheduled Posts ↗</button>
+            <button data-open-pub="/publish/posts/published">Published Posts ↗</button>
+            <button data-open-pub="/publish/stats">Publication Stats ↗</button>
+            <button data-open-pub="/publish/settings">Publication Settings ↗</button>
+          </div>
+        </div>
+        <button class="btn btn-ghost" id="btnSync" title="Refresh Open Brain &amp; Substack sync">↻ Sync</button>
+        <button class="btn btn-primary" id="btnNewItem" title="Shortcut: N">+ New Idea / Draft</button>
+      </div>
+    </header>
+
+    <!-- Status / KPI Ribbon -->
+    <section class="kpi-ribbon" id="kpiRibbon"></section>
+
+    <!-- Main View Container -->
+    <main class="main-area">
+      <!-- VIEW 1: STUDIO (CALENDAR + ANCHOR PACKS + 3-STATE QUEUE + OPTIONAL KANBAN) -->
+      <section class="view active" id="view-pipeline">
+        <div class="filter-bar">
+          <div class="mode-switch" role="group" aria-label="Studio layout mode">
+            <button class="mode-btn active" data-pipe-mode="calendar" title="Weekly cadence calendar + Anchor Packs + Active Queue">Calendar</button>
+            <button class="mode-btn" data-pipe-mode="queue" title="Focused 3-state Active Draft / Up Next / Scheduled queue">Queue</button>
+            <button class="mode-btn" data-pipe-mode="kanban" title="6-column drag-and-drop Kanban board">Kanban</button>
+          </div>
+          <input type="search" id="pipeSearch" class="search-input" placeholder="Filter by title, subtitle, or notes…" />
+          <select id="pipePillar" class="filter-select"><option value="">All Pillars</option></select>
+          <select id="pipeSection" class="filter-select"><option value="">All Sections</option></select>
+          <select id="pipeFormat" class="filter-select">
+            <option value="">All Formats</option>
+            <option value="article">Article</option>
+            <option value="note">Note</option>
+            <option value="podcast">Podcast</option>
+            <option value="video">Video</option>
+            <option value="live">Live</option>
+          </select>
+          <select id="pipeNdaa" class="filter-select">
+            <option value="">All NDAA</option>
+            <option value="Notice">N · Notice</option>
+            <option value="Decide">D · Decide</option>
+            <option value="Assess">A · Assess</option>
+            <option value="Adapt">A · Adapt</option>
+          </select>
+          <button type="button" id="btnTogglePublished" class="toggle-pill active" title="Show or hide published articles inside Studio">
+            <span>✓ Published</span>
+            <span class="toggle-pill-count" id="pipePublishedCount">0</span>
+          </button>
+        </div>
+
+        <div id="liveDraftsStrip" class="live-drafts-strip hidden"></div>
+        <div class="gemini-bar" data-gem-scope="pipeline">
+          <span class="gemini-badge" title="Powered by Gemini Pro">✦ Gemini Pro</span>
+          <input type="text" class="gemini-input" id="gemInput-pipeline" placeholder="Tailor Studio filters… e.g. unscheduled Student Voice articles under 1000 words, or TOEFL grammar outlines" />
+          <button type="button" class="btn btn-gemini btn-sm" data-gem-run="pipeline">✦ Tailor Filters</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-gem-save="pipeline" title="Save current filters as a reusable preset">+ Save Preset</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" data-gem-clear="pipeline">Clear</button>
+        </div>
+        <div class="gemini-meta-row hidden" id="gemMeta-pipeline"></div>
+        <div class="preset-bar hidden" id="presetBar-pipeline"></div>
+        <div id="liveMatchBanner" class="live-match-banner hidden"></div>
+        <div id="studioWorkspace" class="studio-workspace"></div>
+        <div class="kanban-board hidden" id="kanbanBoard"></div>
+      </section>
+
+      <!-- VIEW 2: OPEN BRAIN IDEAS -->
+      <section class="view" id="view-brain">
+        <div class="brain-banner" id="brainBanner"></div>
+        <div class="filter-bar">
+          <input type="search" id="brainSearch" class="search-input" placeholder="Search Open Brain seeds, tags, excerpts…" />
+          <select id="brainSource" class="filter-select"><option value="">All Vault Folders</option></select>
+          <select id="brainPillar" class="filter-select"><option value="">All Pillars</option></select>
+          <select id="brainFormat" class="filter-select">
+            <option value="">All Formats</option>
+            <option value="article">Article</option>
+            <option value="note">Note</option>
+            <option value="podcast">Podcast</option>
+            <option value="video">Video</option>
+            <option value="live">Live</option>
+          </select>
+          <button class="btn btn-ghost btn-sm" id="btnResetDismissed">Restore Dismissed</button>
+        </div>
+        <div class="gemini-bar" data-gem-scope="brain">
+          <span class="gemini-badge" title="Powered by Gemini Pro">✦ Gemini Pro</span>
+          <input type="text" class="gemini-input" id="gemInput-brain" placeholder="Tailor Open Brain ideas… e.g. rich notes for thesis writers struggling with academic voice, or quick Substack Notes" />
+          <button type="button" class="btn btn-gemini btn-sm" data-gem-run="brain">✦ Tailor Filters</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-gem-save="brain" title="Save current filters as a reusable preset">+ Save Preset</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" data-gem-clear="brain">Clear</button>
+        </div>
+        <div class="gemini-meta-row hidden" id="gemMeta-brain"></div>
+        <div class="preset-bar hidden" id="presetBar-brain"></div>
+        <div class="ideas-grid" id="ideasGrid"></div>
+      </section>
+
+      <!-- VIEW 3: PUBLISHED & ANALYTICS -->
+      <section class="view" id="view-published">
+        <div class="analytics-grid" id="analyticsGrid"></div>
+        <div class="filter-bar">
+          <input type="search" id="pubSearch" class="search-input" placeholder="Search published Substack archive…" />
+          <select id="pubPillar" class="filter-select"><option value="">All Pillars</option></select>
+          <select id="pubSection" class="filter-select"><option value="">All Sections</option></select>
+          <select id="pubFormat" class="filter-select">
+            <option value="">All Formats</option>
+            <option value="article">Article</option>
+            <option value="note">Note</option>
+            <option value="podcast">Podcast</option>
+            <option value="video">Video</option>
+            <option value="live">Live</option>
+          </select>
+        </div>
+        <div class="gemini-bar" data-gem-scope="published">
+          <span class="gemini-badge" title="Powered by Gemini Pro">✦ Gemini Pro</span>
+          <input type="text" class="gemini-input" id="gemInput-published" placeholder="Tailor published archive… e.g. Field Notes articles not yet shared on LinkedIn, or podcasts about thesis writing" />
+          <button type="button" class="btn btn-gemini btn-sm" data-gem-run="published">✦ Tailor Filters</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-gem-save="published" title="Save current filters as a reusable preset">+ Save Preset</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" data-gem-clear="published">Clear</button>
+        </div>
+        <div class="gemini-meta-row hidden" id="gemMeta-published"></div>
+        <div class="preset-bar hidden" id="presetBar-published"></div>
+        <div class="published-list" id="publishedList"></div>
+      </section>
+
+      <!-- VIEW 4: PILLARS & SECTIONS -->
+      <section class="view" id="view-taxonomy">
+        <div class="taxonomy-layout">
+          <div class="tax-card">
+            <div class="tax-header">
+              <div>
+                <h2>Business Pillars</h2>
+                <p class="muted">Track strategic balance across your teaching &amp; brand positioning.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btnAddPillar">+ Add Pillar</button>
+            </div>
+            <div id="pillarsEditor" class="tax-list"></div>
+          </div>
+
+          <div class="tax-card">
+            <div class="tax-header">
+              <div>
+                <h2>Substack Sections</h2>
+                <p class="muted">Map your publication sections &amp; optional Substack section IDs for auto-classification.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btnAddSection">+ Add Section</button>
+            </div>
+            <div id="sectionsEditor" class="tax-list"></div>
+          </div>
+
+          <div class="tax-card tax-wide">
+            <div class="tax-header">
+              <div>
+                <h2>✦ Gemini Pro Search &amp; Filter Integration</h2>
+                <p class="muted">Translate natural-language queries into tailored filters, semantic rankings, and reusable presets. Supports Google AI Studio API keys or Gemini CLI (Google Pro OAuth).</p>
+              </div>
+              <span class="pill" id="geminiStatusPill">Checking…</span>
+            </div>
+            <div id="geminiSettingsBox" class="sync-info-box"></div>
+          </div>
+
+          <div class="tax-card tax-wide">
+            <div class="tax-header">
+              <div>
+                <h2>Substack Live Sync &amp; Vault Paths</h2>
+                <p class="muted">Read-only sync with your Substack publication and atomic storage in your Markdown vault.</p>
+              </div>
+              <span class="pill" id="cookieStatusPill">Checking…</span>
+            </div>
+            <div id="syncInfoBox" class="sync-info-box"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-Over Item Inspector Drawer -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="itemDrawer" aria-label="Item Inspector">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-eyebrow" id="drawerEyebrow">PIPELINE ITEM</div>
+        <h2 id="drawerHeading">Edit Item</h2>
+      </div>
+      <button class="icon-btn" id="btnCloseDrawer" title="Close (Esc)">✕</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+    <div class="drawer-footer" id="drawerFooter"></div>
+  </aside>
+
+  <!-- New Idea / Draft Modal -->
+  <div class="modal-backdrop hidden" id="modalBackdrop"></div>
+  <div class="modal hidden" id="newItemModal" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h2>New Publication Idea or Draft</h2>
+      <button class="icon-btn" id="btnCloseModal">✕</button>
+    </div>
+    <form id="newItemForm" class="modal-body">
+      <label class="field">
+        <span>Title *</span>
+        <input type="text" id="newTitle" required placeholder="e.g., Why Novice Teachers Over-Prompt Before Diagnosing Student Writing" />
+      </label>
+      <label class="field">
+        <span>Subtitle / Hook</span>
+        <input type="text" id="newSubtitle" placeholder="One-line reader promise or Substack subtitle" />
+      </label>
+      <div class="field-grid-2">
+        <label class="field">
+          <span>Stage</span>
+          <select id="newStage">
+            <option value="idea">Idea</option>
+            <option value="outline">Outline</option>
+            <option value="drafting">Drafting / Recording</option>
+            <option value="ready">Ready to Publish</option>
+            <option value="scheduled">Scheduled</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Content Format</span>
+          <select id="newFormat">
+            <option value="article">Article</option>
+            <option value="note">Note</option>
+            <option value="podcast">Podcast</option>
+            <option value="video">Video</option>
+            <option value="live">Live Broadcast</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-grid-3">
+        <label class="field">
+          <span>Business Pillar</span>
+          <select id="newPillar"></select>
+        </label>
+        <label class="field">
+          <span>Substack Section</span>
+          <select id="newSection"></select>
+        </label>
+        <label class="field">
+          <span>NDAA Lens</span>
+          <select id="newNdaa">
+            <option value="">None</option>
+            <option value="Notice">N · Notice</option>
+            <option value="Decide">D · Decide</option>
+            <option value="Assess">A · Assess</option>
+            <option value="Adapt">A · Adapt</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-grid-2">
+        <label class="field">
+          <span>Target Publish Date</span>
+          <input type="date" id="newTargetDate" />
+        </label>
+        <div class="field">
+          <label for="newSubstackUrl">Substack Draft URL (optional)</label>
+          <div class="input-with-action">
+            <input type="url" id="newSubstackUrl" placeholder="https://yourpublication.substack.com/publish/post/..." />
+            <button type="button" class="btn btn-ghost btn-sm" id="btnNewOpenUrl" title="Paste a Substack URL to open directly" disabled>Open ↗</button>
+          </div>
+        </div>
+      </div>
+      <label class="field">
+        <span>Working Outline / Notes</span>
+        <textarea id="newNotes" rows="4" placeholder="Core tension, key beats, source ideas, or audio/video notes…"></textarea>
+      </label>
+      <label class="checkbox-field">
+        <input type="checkbox" id="newCreateVaultDraft" checked />
+        <span>Also create a structured Markdown draft in <code>03_Outputs/Substack/</code> with YAML frontmatter</span>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="btnCancelModal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save to Pipeline</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Note Preview Modal -->
+  <div class="modal hidden modal-wide" id="notePreviewModal" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div>
+        <div class="drawer-eyebrow">OPEN BRAIN NOTE PREVIEW</div>
+        <h2 id="previewTitle">Note</h2>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-ghost btn-sm" id="btnPreviewOpenObsidian">Open File ↗</button>
+        <button class="icon-btn" id="btnClosePreview">✕</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <pre class="note-preview-pre" id="previewContent"></pre>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,2396 @@
+(() => {
+  let state = null;
+  let activeView = "pipeline";
+  let pipeMode = localStorage.getItem("substackStudioPipeMode") || "calendar";
+  if (!["calendar", "queue", "kanban"].includes(pipeMode)) pipeMode = "calendar";
+  let showPublishedInStudio = localStorage.getItem("substackStudioShowPublished") !== "0";
+  let weekOffset = 0;
+  let activeDrawerId = null;
+  let draggedItemId = null;
+  let previewFilePath = "";
+  const pendingShares = new Set();
+
+  function emptyGeminiScope() {
+    return {
+      query: "",
+      summary: "",
+      suggestedPresetName: "",
+      model: "",
+      backend: "",
+      error: "",
+      filters: {},
+      useSemanticIds: false,
+      matchedIds: [],
+      reasons: {},
+      activePresetId: "",
+      loading: false,
+    };
+  }
+  const geminiState = {
+    pipeline: emptyGeminiScope(),
+    brain: emptyGeminiScope(),
+    published: emptyGeminiScope(),
+  };
+
+  const SPINOFFS = [
+    { key: "note", label: "Note" },
+    { key: "podcast", label: "Podcast" },
+    { key: "video", label: "Video" },
+    { key: "syndicated", label: "Syndicated" },
+  ];
+
+  const QUEUE_BUCKETS = [
+    {
+      id: "active",
+      label: "Active Draft",
+      dot: "#89b4fa",
+      stages: ["drafting", "ready"],
+      dropStage: "drafting",
+      wipLimit: 2,
+      emptyText: "No active drafts. Pull an item from Up Next or click + New Idea / Draft.",
+    },
+    {
+      id: "next",
+      label: "Up Next",
+      dot: "#94e2d5",
+      stages: ["outline", "idea"],
+      dropStage: "outline",
+      wipLimit: null,
+      emptyText: "Queue is clear. Promote a seed from Open Brain Ideas.",
+    },
+    {
+      id: "scheduled",
+      label: "Scheduled",
+      dot: "#fab387",
+      stages: ["scheduled"],
+      dropStage: "scheduled",
+      wipLimit: null,
+      emptyText: "Nothing scheduled yet. Drag a draft onto a week above or mark it Scheduled.",
+    },
+  ];
+
+  const STAGE_META = {
+    idea: { label: "Ideas", dot: "#cba6f7" },
+    outline: { label: "Outline", dot: "#94e2d5" },
+    drafting: { label: "Drafting", dot: "#89b4fa" },
+    ready: { label: "Ready", dot: "#f9e2af" },
+    scheduled: { label: "Scheduled", dot: "#fab387" },
+    published: { label: "Published", dot: "#a6e3a1" },
+  };
+
+  const CHECKLISTS = {
+    article: [
+      "Title & Substack subtitle sharpened",
+      "Business Pillar & Substack Section assigned",
+      "Source notes linked & citations verified",
+      "Pasted into Substack editor & formatted",
+      "LinkedIn & X syndication angle drafted",
+    ],
+    note: [
+      "Single clear insight or provocation",
+      "Business Pillar tagged",
+      "Posted in Substack Notes",
+    ],
+    podcast: [
+      "Cold open & essential question outlined",
+      "Recorded & edited cleanly",
+      "Episode show notes & timestamps written",
+      "Uploaded to Substack Podcast section",
+      "Shared on LinkedIn & X",
+    ],
+    video: [
+      "Visual hook & demo beats outlined",
+      "Screen/camera recorded in OBS",
+      "Uploaded to Substack Video post",
+      "Companion text & links added",
+    ],
+    live: [
+      "Topic & talking points outlined",
+      "Scheduled & announced on Substack",
+      "Replay titled & categorized after stream",
+    ],
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+  }
+
+  async function apiGet(url) {
+    const r = await fetch(url, { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    let data = null;
+    try {
+      data = await r.json();
+    } catch {
+      data = null;
+    }
+    if (!r.ok) {
+      throw new Error(data?.error || `HTTP ${r.status}`);
+    }
+    return data ?? {};
+  }
+
+  function normalizeUrl(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\//i.test(s)) return s;
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(s)) return `https://${s}`;
+    return s;
+  }
+
+  function validWebUrl(raw) {
+    const u = normalizeUrl(raw);
+    if (!u) return "";
+    try {
+      const parsed = new URL(u);
+      if ((parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.hostname.includes(".")) {
+        return parsed.href;
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  }
+
+  function openExternal(target, opts = {}) {
+    const clean = String(target || "").trim();
+    if (!clean) return;
+    const isPath = clean.startsWith("/");
+    const resolved = isPath ? clean : normalizeUrl(clean);
+    const payload = { target: resolved };
+    if (opts.app) payload.app = opts.app;
+    const failMsg = opts.app === "write"
+      ? "Could not open draft in Write"
+      : (isPath ? "Could not open file" : "Could not open URL in default browser");
+    apiPost("/api/open", payload).catch(() => showToast(failMsg));
+  }
+
+  function pillarColor(name) {
+    const p = (state?.pillars || []).find((x) => x.name === name);
+    return p?.color || "#89b4fa";
+  }
+
+  function sectionColor(name) {
+    const s = (state?.sections || []).find((x) => x.name === name);
+    return s?.color || "#94e2d5";
+  }
+
+  function shortDate(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return "";
+    const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+    const dt = new Date(y, m - 1, d);
+    const sameYear = dt.getFullYear() === new Date().getFullYear();
+    return dt.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+  }
+
+  function publishedDateOf(it) {
+    return (it?.publishedDate || it?.livePost?.date || "").slice(0, 10);
+  }
+
+  function liveUrlOf(it) {
+    return validWebUrl(it?.livePost?.url || it?.substackUrl);
+  }
+
+  function canonUrlClient(u) {
+    const clean = validWebUrl(u);
+    if (!clean) return "";
+    try {
+      const p = new URL(clean);
+      const host = p.hostname.replace(/^www\./i, "").toLowerCase();
+      return `${host}${p.pathname.replace(/\/+$/, "").toLowerCase()}`;
+    } catch {
+      return "";
+    }
+  }
+
+  async function reconcileItems(targets, label) {
+    if (!targets || !targets.length) return;
+    try {
+      await apiPost("/api/items/reconcile", { items: targets });
+      showToast(label || (targets.length === 1 ? "Marked Published & synced vault" : `Marked ${targets.length} articles Published`));
+      await refreshState(false);
+    } catch {
+      showToast("Failed to mark item as published");
+    }
+  }
+
+  function substackComposeUrl(fmt) {
+    if (fmt === "note") return "https://substack.com/notes";
+    if (fmt === "podcast") return `${state.publicationUrl}/publish/post?type=podcast`;
+    if (fmt === "video") return `${state.publicationUrl}/publish/post?type=video`;
+    if (fmt === "live") return `${state.publicationUrl}/publish/posts`;
+    return `${state.publicationUrl}/publish/post?type=newsletter`;
+  }
+
+  function shareUrl(platform, post) {
+    const u = encodeURIComponent(post.url || "");
+    if (platform === "linkedin") return `https://www.linkedin.com/sharing/share-offsite/?url=${u}`;
+    return `https://x.com/intent/post?text=${encodeURIComponent(post.title || "")}&url=${u}`;
+  }
+
+  // ---- Gemini Pro Filter & Preset Helpers ----
+  function getScopeControls(scope) {
+    if (scope === "brain") {
+      return { search: "#brainSearch", source: "#brainSource", pillar: "#brainPillar", format: "#brainFormat" };
+    }
+    if (scope === "published") {
+      return { search: "#pubSearch", pillar: "#pubPillar", section: "#pubSection", format: "#pubFormat" };
+    }
+    return { search: "#pipeSearch", pillar: "#pipePillar", section: "#pipeSection", format: "#pipeFormat", ndaa: "#pipeNdaa" };
+  }
+
+  function renderScopeView(scope) {
+    if (scope === "brain") renderBrain();
+    else if (scope === "published") renderPublished();
+    else renderPipeline();
+  }
+
+  function applyFiltersToDom(scope, filters) {
+    const ctrls = getScopeControls(scope);
+    const f = filters || {};
+    for (const [k, sel] of Object.entries(ctrls)) {
+      const el = $(sel);
+      if (el) el.value = f[k] ?? "";
+    }
+    if (scope === "pipeline" && f.published === "published") {
+      showPublishedInStudio = true;
+      localStorage.setItem("substackStudioShowPublished", "1");
+    }
+  }
+
+  function readCurrentScopeFilters(scope) {
+    const ctrls = getScopeControls(scope);
+    const gs = geminiState[scope];
+    const f = { ...(gs.filters || {}) };
+    for (const [k, sel] of Object.entries(ctrls)) {
+      const el = $(sel);
+      f[k] = el ? el.value : "";
+    }
+    return f;
+  }
+
+  function hasAnyFilterActive(scope) {
+    const gs = geminiState[scope];
+    const f = readCurrentScopeFilters(scope);
+    const anyVal = Object.values(f).some((v) => v !== "" && v !== null && v !== undefined);
+    return anyVal || gs.useSemanticIds || Boolean(gs.summary) || Boolean(gs.error) || Boolean(gs.activePresetId);
+  }
+
+  function matchesAdvancedFilters(scope, item) {
+    const gs = geminiState[scope];
+    const f = gs.filters || {};
+    if (scope === "pipeline") {
+      if (f.stage && item.stage !== f.stage) return false;
+      if (f.queueGroup && (item.queueGroup || "Active") !== f.queueGroup) return false;
+      const wc = Number(item.wordCount || 0);
+      if (f.minWords !== null && f.minWords !== undefined && wc < Number(f.minWords)) return false;
+      if (f.maxWords !== null && f.maxWords !== undefined && wc > Number(f.maxWords)) return false;
+      if (f.scheduled === "scheduled" && !(item.targetDate || item.stage === "scheduled")) return false;
+      if (f.scheduled === "unscheduled" && (item.targetDate || item.stage === "scheduled")) return false;
+      if (f.published === "published" && item.stage !== "published") return false;
+      if (f.published === "unpublished" && item.stage === "published") return false;
+      if (f.hasVaultDraft === true && !item.vaultPath) return false;
+      if (f.hasVaultDraft === false && item.vaultPath) return false;
+    } else if (scope === "brain") {
+      const wc = Number(item.wordCount || 0);
+      if (f.minWords !== null && f.minWords !== undefined && wc < Number(f.minWords)) return false;
+      if (f.maxWords !== null && f.maxWords !== undefined && wc > Number(f.maxWords)) return false;
+    } else if (scope === "published") {
+      const shares = item.shares || {};
+      if (f.unsharedOn === "linkedin" && shares.linkedin) return false;
+      if (f.unsharedOn === "x" && shares.x) return false;
+      if (f.unsharedOn === "any" && shares.linkedin && shares.x) return false;
+    }
+    if (gs.useSemanticIds) {
+      if (!gs.matchedIds.includes(item.id)) return false;
+    }
+    return true;
+  }
+
+  function rankByGemini(scope, list) {
+    const gs = geminiState[scope];
+    if (!gs.useSemanticIds || !gs.matchedIds.length) return list;
+    const rank = new Map(gs.matchedIds.map((id, idx) => [id, idx]));
+    return [...list].sort((a, b) => (rank.get(a.id) ?? 9999) - (rank.get(b.id) ?? 9999));
+  }
+
+  function geminiReasonPill(scope, itemId) {
+    const reason = geminiState[scope]?.reasons?.[itemId];
+    if (!reason) return "";
+    return `<span class="pill pill-gemini" title="Gemini Pro match reason">✦ ${esc(reason)}</span>`;
+  }
+
+  function renderGeminiUiForScope(scope) {
+    const gs = geminiState[scope];
+    const clearBtn = document.querySelector(`[data-gem-clear="${scope}"]`);
+    const runBtn = document.querySelector(`[data-gem-run="${scope}"]`);
+    if (clearBtn) clearBtn.classList.toggle("hidden", !hasAnyFilterActive(scope));
+    if (runBtn) {
+      runBtn.disabled = gs.loading;
+      runBtn.textContent = gs.loading ? "✦ Thinking…" : "✦ Tailor Filters";
+    }
+
+    // Meta row (error OR summary + removable advanced chips)
+    const metaEl = $(`#gemMeta-${scope}`);
+    if (metaEl) {
+      if (gs.error) {
+        metaEl.classList.remove("hidden");
+        metaEl.classList.add("gemini-meta-error");
+        metaEl.innerHTML = `
+          <span>✦ ${esc(gs.error)}</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnGemOpenSettings-${scope}">Configure Gemini Pro →</button>
+        `;
+        metaEl.querySelector(`#btnGemOpenSettings-${scope}`)?.addEventListener("click", () => {
+          document.querySelector('.tab[data-view="taxonomy"]')?.click();
+        });
+      } else {
+        metaEl.classList.remove("gemini-meta-error");
+        const f = gs.filters || {};
+        const chips = [];
+        if (f.stage) chips.push({ key: "stage", label: `Stage: ${f.stage}` });
+        if (f.queueGroup) chips.push({ key: "queueGroup", label: `Folder: ${f.queueGroup}` });
+        if (f.minWords !== null && f.minWords !== undefined) chips.push({ key: "minWords", label: `≥ ${f.minWords}w` });
+        if (f.maxWords !== null && f.maxWords !== undefined) chips.push({ key: "maxWords", label: `≤ ${f.maxWords}w` });
+        if (f.scheduled) chips.push({ key: "scheduled", label: f.scheduled === "scheduled" ? "Scheduled" : "Unscheduled" });
+        if (f.published) chips.push({ key: "published", label: f.published === "published" ? "Published only" : "Unpublished only" });
+        if (f.unsharedOn) chips.push({ key: "unsharedOn", label: f.unsharedOn === "any" ? "Needs LI or X share" : `Not shared on ${f.unsharedOn === "linkedin" ? "LinkedIn" : "X"}` });
+        if (f.hasVaultDraft === true) chips.push({ key: "hasVaultDraft", label: "Has Vault .md" });
+        if (f.hasVaultDraft === false) chips.push({ key: "hasVaultDraft", label: "Card only" });
+        if (gs.useSemanticIds) chips.push({ key: "__semantic", label: `Semantic match (${gs.matchedIds.length})` });
+
+        if (gs.summary || chips.length > 0) {
+          metaEl.classList.remove("hidden");
+          const badge = gs.model ? `<span class="pill pill-gemini">${esc(gs.model)}</span>` : "";
+          metaEl.innerHTML = `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${badge}
+              <span>${esc(gs.summary || "Custom filter active")}</span>
+            </div>
+            <div class="gemini-chips">
+              ${chips.map((c) => `<span class="gemini-chip">${esc(c.label)} <button type="button" data-drop-chip="${esc(c.key)}" title="Remove filter">✕</button></span>`).join("")}
+            </div>
+          `;
+          metaEl.querySelectorAll("[data-drop-chip]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const k = btn.dataset.dropChip;
+              if (k === "__semantic") {
+                gs.useSemanticIds = false;
+                gs.matchedIds = [];
+                gs.reasons = {};
+              } else if (gs.filters) {
+                gs.filters[k] = (k === "minWords" || k === "maxWords" || k === "hasVaultDraft") ? null : "";
+              }
+              renderScopeView(scope);
+            });
+          });
+        } else {
+          metaEl.classList.add("hidden");
+          metaEl.innerHTML = "";
+        }
+      }
+    }
+
+    // Preset chips strip
+    const presetEl = $(`#presetBar-${scope}`);
+    if (presetEl) {
+      const presets = (state?.filterPresets || []).filter((p) => p.scope === scope);
+      if (presets.length > 0) {
+        presetEl.classList.remove("hidden");
+        presetEl.innerHTML = `<span class="preset-label">Presets:</span>` + presets.map((p) => `
+          <span class="preset-chip ${gs.activePresetId === p.id ? "active" : ""}" data-apply-preset="${esc(p.id)}" title="${esc(p.summary || p.query || p.name)}">
+            <span>${esc(p.name)}</span>
+            <button type="button" class="preset-del" data-del-preset="${esc(p.id)}" title="Delete preset">✕</button>
+          </span>
+        `).join("");
+        presetEl.querySelectorAll("[data-apply-preset]").forEach((chip) => {
+          chip.addEventListener("click", (e) => {
+            if (e.target.closest("[data-del-preset]")) return;
+            const p = presets.find((x) => x.id === chip.dataset.applyPreset);
+            if (!p) return;
+            gs.error = "";
+            gs.activePresetId = p.id;
+            gs.query = p.query || "";
+            gs.summary = p.summary || `Preset: ${p.name}`;
+            gs.suggestedPresetName = p.name;
+            gs.model = "";
+            gs.backend = "";
+            gs.useSemanticIds = false;
+            gs.matchedIds = [];
+            gs.reasons = {};
+            gs.filters = { ...(p.filters || {}) };
+            const inp = $(`#gemInput-${scope}`);
+            if (inp) inp.value = p.query || "";
+            applyFiltersToDom(scope, gs.filters);
+            renderScopeView(scope);
+          });
+        });
+        presetEl.querySelectorAll("[data-del-preset]").forEach((btn) => {
+          btn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            const pid = btn.dataset.delPreset;
+            try {
+              await apiPost("/api/presets/delete", { id: pid });
+              if (gs.activePresetId === pid) gs.activePresetId = "";
+              showToast("Deleted filter preset");
+              await refreshState(false);
+            } catch {
+              showToast("Could not delete preset");
+            }
+          });
+        });
+      } else {
+        presetEl.classList.add("hidden");
+        presetEl.innerHTML = "";
+      }
+    }
+  }
+
+  async function runGeminiFilter(scope) {
+    const inp = $(`#gemInput-${scope}`);
+    const query = (inp?.value || "").trim();
+    if (!query) {
+      showToast("Type what you want Gemini Pro to filter first");
+      inp?.focus();
+      return;
+    }
+    const gs = geminiState[scope];
+    gs.loading = true;
+    gs.error = "";
+    gs.activePresetId = "";
+    renderGeminiUiForScope(scope);
+    try {
+      const res = await apiPost("/api/gemini/filter", { scope, query });
+      gs.loading = false;
+      gs.query = res.query || query;
+      gs.summary = res.summary || "";
+      gs.suggestedPresetName = res.suggestedPresetName || "";
+      gs.model = res.model || "";
+      gs.backend = res.backend || "";
+      gs.filters = res.filters || {};
+      gs.useSemanticIds = Boolean(res.useSemanticIds);
+      gs.matchedIds = Array.isArray(res.matchedIds) ? res.matchedIds : [];
+      gs.reasons = res.reasons || {};
+      applyFiltersToDom(scope, gs.filters);
+      renderScopeView(scope);
+      showToast(`Gemini Pro tailored ${scope} filters`);
+    } catch (err) {
+      gs.loading = false;
+      gs.error = err?.message || "Gemini Pro filter request failed";
+      renderGeminiUiForScope(scope);
+      showToast(gs.error);
+    }
+  }
+
+  function clearGeminiScope(scope) {
+    geminiState[scope] = emptyGeminiScope();
+    const inp = $(`#gemInput-${scope}`);
+    if (inp) inp.value = "";
+    applyFiltersToDom(scope, {});
+    renderScopeView(scope);
+  }
+
+  async function saveCurrentPreset(scope) {
+    const gs = geminiState[scope];
+    const filters = readCurrentScopeFilters(scope);
+    const defaultName = gs.suggestedPresetName || ($(`#gemInput-${scope}`)?.value || "").trim().slice(0, 36) || "Custom Filter";
+    const name = window.prompt("Name for this reusable filter preset:", defaultName);
+    if (!name || !name.trim()) return;
+    try {
+      const res = await apiPost("/api/presets/save", {
+        name: name.trim(),
+        scope,
+        query: ($(`#gemInput-${scope}`)?.value || gs.query || "").trim(),
+        summary: gs.summary || `Saved ${scope} filter preset`,
+        filters,
+      });
+      if (res.preset?.id) gs.activePresetId = res.preset.id;
+      showToast(`Saved preset "${name.trim()}"`);
+      await refreshState(false);
+    } catch {
+      showToast("Could not save filter preset");
+    }
+  }
+
+  // ---- Populate dynamic select dropdowns ----
+  function populateFilterSelects() {
+    const pillars = state.pillars || [];
+    const sections = state.sections || [];
+    const sources = state.brain?.sources || [];
+
+    const fill = (id, items, allLabel) => {
+      const el = $(id);
+      if (!el) return;
+      const prev = el.value;
+      el.innerHTML = `<option value="">${allLabel}</option>` +
+        items.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+      if (items.includes(prev)) el.value = prev;
+    };
+
+    fill("#pipePillar", pillars.map((p) => p.name), "All Pillars");
+    fill("#pipeSection", sections.map((s) => s.name), "All Sections");
+    fill("#brainPillar", pillars.map((p) => p.name), "All Pillars");
+    fill("#brainSource", sources, "All Vault Folders");
+    fill("#pubPillar", pillars.map((p) => p.name), "All Pillars");
+    fill("#pubSection", sections.map((s) => s.name), "All Sections");
+
+    const newPillar = $("#newPillar");
+    const newSection = $("#newSection");
+    if (newPillar) {
+      newPillar.innerHTML = pillars.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("");
+    }
+    if (newSection) {
+      newSection.innerHTML = sections.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("");
+    }
+  }
+
+  // ---- KPI Ribbon ----
+  function renderKpis() {
+    const items = state.items || [];
+    const activeCount = items.filter((i) => i.stage !== "published").length;
+    const trackedPublishedCount = items.filter((i) => i.stage === "published").length;
+    const readyCount = items.filter((i) => i.stage === "ready" || i.stage === "scheduled").length;
+    const ideaCount = state.brain?.suggestions?.length || 0;
+    const totalPub = state.substack?.totalPublished || 0;
+    const daysSince = state.substack?.daysSinceLast;
+    const daysText = daysSince === null || daysSince === undefined
+      ? "—"
+      : (daysSince === 0 ? "Published today" : `${daysSince}d since last post`);
+
+    const pillarChips = (state.pillars || []).map((p) => {
+      const cnt = state.analytics?.recent30dPillars?.[p.name] || 0;
+      return `<div class="kpi-chip" title="Published in last 30 days">
+        <span class="kpi-dot" style="background:${esc(p.color)}"></span>
+        <span class="kpi-lbl">${esc(p.name)}</span>
+        <strong>${cnt}</strong>
+      </div>`;
+    }).join("");
+
+    $("#badgePipeline").textContent = activeCount;
+    $("#badgeBrain").textContent = ideaCount;
+    $("#badgePublished").textContent = totalPub;
+
+    $("#kpiRibbon").innerHTML = `
+      <div class="kpi-chip">
+        <span class="kpi-dot" style="background:var(--accent)"></span>
+        <span class="kpi-lbl">In Pipeline</span>
+        <strong>${activeCount}</strong>
+      </div>
+      <div class="kpi-chip">
+        <span class="kpi-dot" style="background:var(--warn)"></span>
+        <span class="kpi-lbl">Ready / Scheduled</span>
+        <strong>${readyCount}</strong>
+      </div>
+      <div class="kpi-chip" title="Tracked vault drafts marked Published on Substack">
+        <span class="kpi-dot" style="background:var(--ok)"></span>
+        <span class="kpi-lbl">Published (Studio)</span>
+        <strong>${trackedPublishedCount}</strong>
+      </div>
+      <div class="kpi-chip">
+        <span class="kpi-dot" style="background:var(--ok)"></span>
+        <span class="kpi-lbl">Cadence</span>
+        <strong>${esc(daysText)}</strong>
+      </div>
+      <div class="kpi-spacer"></div>
+      <span class="muted" style="font-size:11px;font-weight:600;">30D PILLARS:</span>
+      ${pillarChips}
+    `;
+  }
+
+  // ---- Date & Week Helpers ----
+  function isoLocalDate(dt) {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function parseIsoDate(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return null;
+    const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function startOfWeekMonday(dt) {
+    const copy = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+    const day = copy.getDay(); // 0=Sun..6=Sat
+    const diff = day === 0 ? -6 : 1 - day;
+    copy.setDate(copy.getDate() + diff);
+    return copy;
+  }
+
+  function addDays(dt, n) {
+    const copy = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+    copy.setDate(copy.getDate() + n);
+    return copy;
+  }
+
+  function buildFiveWeeks(offsetWeeks = 0) {
+    const baseMon = addDays(startOfWeekMonday(new Date()), offsetWeeks * 7);
+    const weeks = [];
+    for (let i = 0; i < 5; i++) {
+      const start = addDays(baseMon, i * 7);
+      const end = addDays(start, 6);
+      const mid = addDays(start, 2); // Wednesday default target slot
+      const rel = offsetWeeks + i;
+      let label = `+${rel} Weeks`;
+      if (rel === 0) label = "This Week";
+      else if (rel === 1) label = "Next Week";
+      else if (rel === -1) label = "Last Week";
+      else if (rel < -1) label = `${Math.abs(rel)}w Ago`;
+      const fmt = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      weeks.push({
+        startIso: isoLocalDate(start),
+        endIso: isoLocalDate(end),
+        defaultIso: isoLocalDate(mid),
+        label,
+        range: `${fmt(start)} – ${fmt(end)}`,
+        isCurrent: rel === 0,
+      });
+    }
+    return weeks;
+  }
+
+  function renderSpinoffPills(it) {
+    const sp = it.spinoffs || {};
+    return `<div class="spinoff-row">` + SPINOFFS.map((s) => {
+      const done = !!sp[s.key];
+      return `<button type="button" class="spinoff-pill ${done ? "done" : ""}" data-spinoff-id="${esc(it.id)}" data-spinoff-key="${esc(s.key)}" title="Toggle ${esc(s.label)} spin-off">${done ? "✓ " : ""}${esc(s.label)}</button>`;
+    }).join("") + `</div>`;
+  }
+
+  async function toggleSpinoff(itemId, key) {
+    const it = (state.items || []).find((x) => x.id === itemId);
+    if (!it) return;
+    const next = { ...(it.spinoffs || {}) };
+    next[key] = !next[key];
+    try {
+      await apiPost("/api/items/update", { id: itemId, spinoffs: next });
+      await refreshState(false);
+    } catch {
+      showToast("Failed to update spin-off");
+    }
+  }
+
+  async function updateItemTargetDate(itemId, isoDate) {
+    try {
+      await apiPost("/api/items/update", { id: itemId, targetDate: isoDate });
+      showToast(isoDate ? `Scheduled for ${shortDate(isoDate)}` : "Cleared target date");
+      await refreshState(false);
+    } catch {
+      showToast("Failed to update target date");
+    }
+  }
+
+  // ---- VIEW 1: Studio (Calendar + Anchor Packs + 3-State Queue + Optional Kanban) ----
+  function renderPipeline() {
+    $$(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.pipeMode === pipeMode));
+
+    const q = ($("#pipeSearch").value || "").trim().toLowerCase();
+    const fPillar = $("#pipePillar").value;
+    const fSection = $("#pipeSection").value;
+    const fFormat = $("#pipeFormat").value;
+    const fNdaa = $("#pipeNdaa").value;
+
+    // Optional live Substack drafts strip
+    const liveDrafts = state.substack?.liveDrafts || [];
+    const strip = $("#liveDraftsStrip");
+    if (liveDrafts.length > 0) {
+      strip.classList.remove("hidden");
+      strip.innerHTML = `<span class="muted" style="font-size:11px;font-weight:700;white-space:nowrap;">LIVE SUBSTACK DRAFTS (${liveDrafts.length}):</span>` +
+        liveDrafts.slice(0, 8).map((d) =>
+          `<button class="live-draft-pill" data-open="${esc(d.url)}">
+            <span class="pill pill-format-${esc(d.kind || "article")}">${esc(d.kind || "draft")}</span>
+            <span>${esc(d.title || "Untitled")}</span>
+            <span class="muted">${esc(shortDate(d.updated))}</span>
+          </button>`
+        ).join("");
+      strip.querySelectorAll("[data-open]").forEach((btn) => {
+        btn.addEventListener("click", () => openExternal(btn.dataset.open));
+      });
+    } else {
+      strip.classList.add("hidden");
+    }
+
+    const filtered = rankByGemini("pipeline", (state.items || []).filter((it) => {
+      if (fPillar && it.pillar !== fPillar) return false;
+      if (fSection && it.section !== fSection) return false;
+      if (fFormat && it.format !== fFormat) return false;
+      if (fNdaa && it.ndaa !== fNdaa) return false;
+      if (q) {
+        const hay = `${it.title} ${it.subtitle} ${it.notes} ${it.pillar} ${it.section}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (!matchesAdvancedFilters("pipeline", it)) return false;
+      return true;
+    }));
+
+    renderGeminiUiForScope("pipeline");
+
+    const filteredPub = (state.published || []).filter((p) => {
+      if (fPillar && p.pillar !== fPillar) return false;
+      if (fSection && p.section !== fSection) return false;
+      if (fFormat && p.format !== fFormat) return false;
+      if (fNdaa && p.ndaa !== fNdaa) return false;
+      if (q && !`${p.title} ${p.subtitle} ${p.pillar} ${p.section}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const workspace = $("#studioWorkspace");
+    const board = $("#kanbanBoard");
+
+    const activeItems = filtered.filter((it) => it.stage !== "published");
+    const publishedItems = filtered
+      .filter((it) => it.stage === "published")
+      .sort((a, z) => (publishedDateOf(z) || "").localeCompare(publishedDateOf(a) || ""));
+
+    // Update Show Published toggle button in Studio filter bar
+    const toggleBtn = $("#btnTogglePublished");
+    const pubCountEl = $("#pipePublishedCount");
+    if (pubCountEl) pubCountEl.textContent = publishedItems.length;
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("hidden", pipeMode === "kanban");
+      toggleBtn.classList.toggle("active", showPublishedInStudio);
+    }
+
+    // Render Live Match reconciliation banner when unpublished drafts match live Substack posts
+    const pendingMatches = activeItems.filter((it) => it.matchedPublished);
+    const matchBanner = $("#liveMatchBanner");
+    if (matchBanner) {
+      if (pendingMatches.length > 0) {
+        matchBanner.classList.remove("hidden");
+        matchBanner.innerHTML = `
+          <div class="live-match-items">
+            <span style="color:var(--ok);font-weight:700;">✦ Live on Substack (${pendingMatches.length}):</span>
+            ${pendingMatches.map((it) => {
+              const mp = it.matchedPublished;
+              return `<span class="live-match-chip">
+                <span>${esc(it.title)}</span>
+                ${mp.date ? `<span class="muted">${esc(shortDate(mp.date))}</span>` : ""}
+                ${mp.url ? `<button type="button" class="card-mini-btn" data-open-match-url="${esc(mp.url)}" title="Inspect live post: ${esc(mp.title)}">Live ↗</button>` : ""}
+                <button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-one="${esc(it.id)}" title="Mark Published & sync vault">Mark Published ✓</button>
+              </span>`;
+            }).join("")}
+          </div>
+          ${pendingMatches.length > 1 ? `<button type="button" class="btn btn-sm card-mini-btn-ok" id="btnReconcileAll">Mark All Published ✓</button>` : ""}
+        `;
+        matchBanner.querySelectorAll("[data-open-match-url]").forEach((btn) => {
+          btn.addEventListener("click", () => openExternal(btn.dataset.openMatchUrl));
+        });
+        matchBanner.querySelectorAll("[data-reconcile-one]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const it = pendingMatches.find((x) => x.id === btn.dataset.reconcileOne);
+            if (!it?.matchedPublished) return;
+            reconcileItems([{ id: it.id, url: it.matchedPublished.url, date: it.matchedPublished.date }]);
+          });
+        });
+        matchBanner.querySelector("#btnReconcileAll")?.addEventListener("click", () => {
+          reconcileItems(pendingMatches.map((it) => ({
+            id: it.id,
+            url: it.matchedPublished.url,
+            date: it.matchedPublished.date,
+          })));
+        });
+      } else {
+        matchBanner.classList.add("hidden");
+        matchBanner.innerHTML = "";
+      }
+    }
+
+    if (pipeMode === "kanban") {
+      workspace.classList.add("hidden");
+      board.classList.remove("hidden");
+      renderKanbanBoard(filtered, filteredPub);
+      return;
+    }
+
+    board.classList.add("hidden");
+    workspace.classList.remove("hidden");
+
+    const htmlParts = [];
+    if (pipeMode === "calendar") {
+      htmlParts.push(renderCalendarHtml(activeItems, publishedItems, filteredPub));
+    }
+    htmlParts.push(renderQueueHtml(activeItems, pipeMode === "queue"));
+    if (showPublishedInStudio && publishedItems.length > 0) {
+      htmlParts.push(renderPublishedShelfHtml(publishedItems));
+    }
+    workspace.innerHTML = htmlParts.join("");
+    bindStudioWorkspaceEvents(workspace);
+  }
+
+  function renderCalendarHtml(activeItems, publishedItems, filteredPub) {
+    const weeks = buildFiveWeeks(weekOffset);
+    const thisWeekStart = isoLocalDate(startOfWeekMonday(new Date()));
+    const thisWeekMid = isoLocalDate(addDays(startOfWeekMonday(new Date()), 2));
+
+    const overdue = activeItems.filter((it) => it.targetDate && it.targetDate.slice(0, 10) < thisWeekStart);
+    const overdueHtml = overdue.length > 0 ? `
+      <div class="overdue-strip">
+        <div class="overdue-items">
+          <span style="color:var(--warn);font-weight:700;">Needs Rescheduling (${overdue.length}):</span>
+          ${overdue.map((it) => `
+            <span class="overdue-chip">
+              <span>${esc(it.title)}</span>
+              <span class="muted">${esc(shortDate(it.targetDate))}</span>
+              <button type="button" class="card-mini-btn card-mini-btn-accent" data-set-date="${esc(it.id)}" data-date-val="${esc(thisWeekMid)}" title="Move target date to This Week">This Week</button>
+            </span>
+          `).join("")}
+        </div>
+      </div>` : "";
+
+    const colsHtml = weeks.map((wk) => {
+      const wkItems = activeItems.filter((it) => {
+        const d = (it.targetDate || "").slice(0, 10);
+        return d && d >= wk.startIso && d <= wk.endIso;
+      });
+      const wkTrackedPub = showPublishedInStudio ? publishedItems.filter((it) => {
+        const d = publishedDateOf(it) || (it.targetDate || "").slice(0, 10);
+        return d && d >= wk.startIso && d <= wk.endIso;
+      }) : [];
+      const trackedUrls = new Set(wkTrackedPub.map((it) => canonUrlClient(liveUrlOf(it))).filter(Boolean));
+      const wkPub = filteredPub.filter((p) => {
+        const d = (p.date || "").slice(0, 10);
+        if (!d || d < wk.startIso || d > wk.endIso) return false;
+        const cu = canonUrlClient(p.url);
+        if (cu && trackedUrls.has(cu)) return false;
+        return true;
+      }).slice(0, 4);
+
+      const plannedHtml = wkItems.map((it) => {
+        const pCol = pillarColor(it.pillar);
+        const stMeta = STAGE_META[it.stage] || { label: it.stage, dot: "#89b4fa" };
+        const linkedUrl = validWebUrl(it.substackUrl);
+        const openUrl = linkedUrl || substackComposeUrl(it.format);
+        const mp = it.matchedPublished;
+        return `<article class="anchor-card" draggable="true" data-id="${esc(it.id)}" style="border-left-color:${esc(pCol)};">
+          <div class="anchor-card-top">
+            <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+            ${mp
+              ? `<span class="pill pill-live-match" title="Detected live on Substack (${esc(mp.reason || "match")})">Live · ${esc(shortDate(mp.date) || "Match")}</span>`
+              : `<span class="pill pill-neutral" style="color:${esc(stMeta.dot)};border-color:${esc(stMeta.dot)}44;">${esc(stMeta.label)}</span>`}
+          </div>
+          <div class="anchor-card-title">${esc(it.title)}</div>
+          <div class="anchor-card-meta">
+            <span style="color:${esc(pCol)};font-weight:600;">${esc(it.pillar)}</span>
+            ${it.targetDate ? `<span>· ${esc(shortDate(it.targetDate))}</span>` : ""}
+            ${it.ndaa ? `<span>· ${esc(it.ndaa)}</span>` : ""}
+          </div>
+          ${geminiReasonPill("pipeline", it.id)}
+          ${renderSpinoffPills(it)}
+          <div class="card-footer">
+            <span>${it.vaultPath ? "📄 Vault" : "💡 Draft"}${it.wordCount ? ` · ${it.wordCount}w` : ""}</span>
+            <div style="display:flex;gap:4px;">
+              ${mp ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published on Substack">Publish ✓</button>` : ""}
+              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
+              <button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-open-url="${esc(openUrl)}" title="Open on Substack">Substack ↗</button>
+            </div>
+          </div>
+        </article>`;
+      }).join("");
+
+      const trackedLiveHtml = wkTrackedPub.map((it) => {
+        const pCol = pillarColor(it.pillar);
+        const pubDate = publishedDateOf(it);
+        const liveUrl = liveUrlOf(it);
+        return `<article class="anchor-card anchor-card-live" data-id="${esc(it.id)}" style="border-left-color:var(--ok);">
+          <div class="anchor-card-top">
+            <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+            <span class="pill pill-published">✓ Published${pubDate ? ` · ${esc(shortDate(pubDate))}` : ""}</span>
+          </div>
+          <div class="anchor-card-title">${esc(it.title)}</div>
+          <div class="anchor-card-meta">
+            <span style="color:${esc(pCol)};font-weight:600;">${esc(it.pillar)}</span>
+            ${it.ndaa ? `<span>· ${esc(it.ndaa)}</span>` : ""}
+          </div>
+          ${renderSpinoffPills(it)}
+          <div class="card-footer">
+            <span>${it.vaultPath ? "📄 Vault" : "✓ Live"}</span>
+            <div style="display:flex;gap:4px;">
+              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
+              ${liveUrl ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-open-url="${esc(liveUrl)}" title="Open live post on Substack">Live ↗</button>` : ""}
+            </div>
+          </div>
+        </article>`;
+      }).join("");
+
+      const liveHtml = wkPub.map((p) => {
+        const pCol = pillarColor(p.pillar);
+        return `<article class="anchor-card anchor-card-live" data-open-live="${esc(p.url)}" style="border-left-color:${esc(pCol)};">
+          <div class="anchor-card-top">
+            <span class="pill pill-format-${esc(p.format)}">${esc(p.format)}</span>
+            <span class="pill pill-published">✓ Live · ${esc(shortDate(p.date))}</span>
+          </div>
+          <div class="anchor-card-title">${esc(p.title)}</div>
+          <div class="anchor-card-meta">
+            <span style="color:${esc(pCol)};font-weight:600;">${esc(p.pillar)}</span>
+            <span>· ${esc(p.section)}</span>
+          </div>
+        </article>`;
+      }).join("");
+
+      const bodyHtml = (plannedHtml + trackedLiveHtml + liveHtml) || `
+        <div class="week-empty">
+          <span>Open flagship slot</span>
+          <button type="button" class="btn btn-ghost btn-sm" data-plan-week="${esc(wk.defaultIso)}">+ Plan Week</button>
+        </div>`;
+
+      return `<div class="week-col ${wk.isCurrent ? "week-current" : ""}" data-week-drop="${esc(wk.defaultIso)}">
+        <div class="week-col-header">
+          <div>
+            <div class="week-label">${esc(wk.label)}</div>
+            <div class="week-range">${esc(wk.range)}</div>
+          </div>
+          <button type="button" class="card-mini-btn" data-plan-week="${esc(wk.defaultIso)}" title="Schedule a new piece in this week">+</button>
+        </div>
+        <div class="week-cards">${bodyHtml}</div>
+      </div>`;
+    }).join("");
+
+    return `<section class="studio-section">
+      <div class="studio-section-header">
+        <div>
+          <div class="studio-section-title">
+            <span>Weekly Cadence &amp; Anchor Packs</span>
+            <span class="studio-section-sub">Drag any draft onto a week · click spin-off pills to track Note, Podcast, Video &amp; Syndication</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnWeekPrev">‹ Prev</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnWeekToday" ${weekOffset === 0 ? "disabled" : ""}>This Week</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnWeekNext">Next ›</button>
+        </div>
+      </div>
+      ${overdueHtml}
+      <div class="week-grid">${colsHtml}</div>
+    </section>`;
+  }
+
+  function renderQueueHtml(activeItems, isFullMode) {
+    const bucketsHtml = QUEUE_BUCKETS.map((b) => {
+      const bItems = activeItems
+        .filter((it) => b.stages.includes(it.stage))
+        .sort((a, z) => (a.targetDate || "9999-99-99").localeCompare(z.targetDate || "9999-99-99"));
+
+      const wipWarn = b.wipLimit && bItems.length > b.wipLimit
+        ? `<span class="queue-wip-warn" title="Keep active drafts focused (recommended 1–2)">WIP ${bItems.length}/${b.wipLimit}</span>`
+        : `<span class="col-count">${bItems.length}</span>`;
+
+      const rowsHtml = bItems.map((it) => {
+        const pCol = pillarColor(it.pillar);
+        const linkedUrl = validWebUrl(it.substackUrl);
+        const openUrl = linkedUrl || substackComposeUrl(it.format);
+
+        let nextBtn = "";
+        if (b.id === "next") {
+          nextBtn = `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="drafting" title="Move to Active Draft">Start →</button>`;
+        } else if (b.id === "active") {
+          nextBtn = `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="scheduled" title="Move to Scheduled">Schedule →</button>`;
+        } else if (b.id === "scheduled") {
+          nextBtn = `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="published" title="Mark as Published">Ship ✓</button>`;
+        }
+
+        return `<article class="queue-row" draggable="true" data-id="${esc(it.id)}" style="border-left-color:${esc(pCol)};">
+          <div class="queue-row-main">
+            <div class="queue-row-head">
+              <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+              <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(it.pillar)}</span>
+              ${it.ndaa ? `<span class="pill pill-ndaa">${esc(it.ndaa)}</span>` : ""}
+              ${it.queueGroup && it.queueGroup !== "Active" ? `<span class="pill pill-neutral" title="Staged in ${esc(it.vaultPath || "")}">${esc(it.queueGroup)}</span>` : ""}
+              ${it.stage === "ready" ? `<span class="pill" style="background:var(--warn-soft);color:var(--warn);">Ready</span>` : ""}
+              ${it.matchedPublished ? `<span class="pill pill-live-match" title="Live post detected on Substack (${esc(it.matchedPublished.reason || "match")})">Live on Substack${it.matchedPublished.date ? ` · ${esc(shortDate(it.matchedPublished.date))}` : ""} ✓</span>` : ""}
+              ${geminiReasonPill("pipeline", it.id)}
+            </div>
+            <div class="queue-row-title">${esc(it.title)}</div>
+            ${renderSpinoffPills(it)}
+          </div>
+          <div class="queue-row-actions">
+            <input type="date" class="queue-date-input" data-date-input="${esc(it.id)}" value="${esc(it.targetDate || "")}" title="Target publish date" />
+            <div style="display:flex;gap:4px;align-items:center;">
+              ${it.matchedPublished ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published & link live Substack URL">Mark Published ✓</button>` : ""}
+              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
+              <button type="button" class="card-mini-btn" data-open-url="${esc(openUrl)}" title="Open on Substack">Substack ↗</button>
+              ${nextBtn}
+            </div>
+          </div>
+        </article>`;
+      }).join("");
+
+      return `<div class="queue-bucket" data-bucket-stage="${esc(b.dropStage)}">
+        <div class="queue-bucket-header">
+          <div class="queue-bucket-title">
+            <span class="kpi-dot" style="background:${b.dot}"></span>
+            <span>${esc(b.label)}</span>
+          </div>
+          ${wipWarn}
+        </div>
+        <div class="queue-list">${rowsHtml || `<div class="empty-state">${esc(b.emptyText)}</div>`}</div>
+      </div>`;
+    }).join("");
+
+    return `<section class="studio-section">
+      <div class="studio-section-header">
+        <div class="studio-section-title">
+          <span>Active Queue</span>
+          <span class="studio-section-sub">3 focused states · Raw seeds stay in Open Brain Ideas · Published articles sync automatically from Substack</span>
+        </div>
+      </div>
+      <div class="queue-grid ${isFullMode ? "queue-full" : ""}">${bucketsHtml}</div>
+    </section>`;
+  }
+
+  function renderPublishedShelfHtml(publishedItems) {
+    const cardsHtml = publishedItems.map((it) => {
+      const pCol = pillarColor(it.pillar);
+      const pubDate = publishedDateOf(it);
+      const liveUrl = liveUrlOf(it);
+      return `<article class="published-shelf-card" data-id="${esc(it.id)}">
+        <div class="queue-row-head">
+          <span class="pill pill-published" title="${it.autoPublished ? `Auto-synced from Substack (${esc(it.autoPublishedReason || "match")})` : "Published on Substack"}">✓ Published${pubDate ? ` · ${esc(shortDate(pubDate))}` : ""}</span>
+          <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+          <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(it.pillar)}</span>
+          ${it.ndaa ? `<span class="pill pill-ndaa">${esc(it.ndaa)}</span>` : ""}
+        </div>
+        <div class="queue-row-title">${esc(it.livePost?.title || it.title)}</div>
+        ${renderSpinoffPills(it)}
+        <div class="card-footer">
+          <span>${it.vaultPath ? "📄 Vault" : "✓ Tracked"}${it.wordCount ? ` · ${it.wordCount}w` : ""}</span>
+          <div style="display:flex;gap:4px;">
+            ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
+            ${liveUrl ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-open-url="${esc(liveUrl)}" title="Open live post on Substack (${esc(liveUrl)})">Live Post ↗</button>` : ""}
+          </div>
+        </div>
+      </article>`;
+    }).join("");
+
+    return `<section class="studio-section">
+      <div class="studio-section-header">
+        <div class="studio-section-title">
+          <span class="kpi-dot" style="background:var(--ok)"></span>
+          <span>Published on Substack (${publishedItems.length})</span>
+          <span class="studio-section-sub">Tracked vault drafts confirmed live on Substack · keep checking off post-publish spin-offs here</span>
+        </div>
+      </div>
+      <div class="published-shelf-grid">${cardsHtml}</div>
+    </section>`;
+  }
+
+  function bindStudioWorkspaceEvents(workspace) {
+    workspace.querySelector("#btnWeekPrev")?.addEventListener("click", () => {
+      weekOffset -= 1;
+      renderPipeline();
+    });
+    workspace.querySelector("#btnWeekToday")?.addEventListener("click", () => {
+      weekOffset = 0;
+      renderPipeline();
+    });
+    workspace.querySelector("#btnWeekNext")?.addEventListener("click", () => {
+      weekOffset += 1;
+      renderPipeline();
+    });
+
+    workspace.querySelectorAll("[data-plan-week]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openNewModal({ targetDate: btn.dataset.planWeek, stage: "drafting" });
+      });
+    });
+
+    workspace.querySelectorAll("[data-set-date]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        updateItemTargetDate(btn.dataset.setDate, btn.dataset.dateVal);
+      });
+    });
+
+    workspace.querySelectorAll("[data-date-input]").forEach((inp) => {
+      inp.addEventListener("click", (e) => e.stopPropagation());
+      inp.addEventListener("change", (e) => {
+        e.stopPropagation();
+        updateItemTargetDate(inp.dataset.dateInput, inp.value);
+      });
+    });
+
+    workspace.querySelectorAll("[data-spinoff-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleSpinoff(btn.dataset.spinoffId, btn.dataset.spinoffKey);
+      });
+    });
+
+    workspace.querySelectorAll("[data-open-vault]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openExternal(btn.dataset.openVault, { app: "write" });
+      });
+    });
+
+    workspace.querySelectorAll("[data-open-url]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openExternal(btn.dataset.openUrl);
+      });
+    });
+
+    workspace.querySelectorAll("[data-advance]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await moveStage(btn.dataset.advance, btn.dataset.next);
+      });
+    });
+
+    workspace.querySelectorAll("[data-reconcile-card]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const it = (state.items || []).find((x) => x.id === btn.dataset.reconcileCard);
+        if (!it?.matchedPublished) return;
+        await reconcileItems([{ id: it.id, url: it.matchedPublished.url, date: it.matchedPublished.date }]);
+      });
+    });
+
+    workspace.querySelectorAll("[data-open-live]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        openExternal(el.dataset.openLive);
+      });
+    });
+
+    workspace.querySelectorAll("[data-id]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("button, input, select")) return;
+        openDrawer(el.dataset.id);
+      });
+      el.addEventListener("dragstart", () => {
+        draggedItemId = el.dataset.id;
+        el.classList.add("dragging");
+      });
+      el.addEventListener("dragend", () => {
+        draggedItemId = null;
+        el.classList.remove("dragging");
+        workspace.querySelectorAll(".drag-over").forEach((c) => c.classList.remove("drag-over"));
+      });
+    });
+
+    workspace.querySelectorAll("[data-week-drop]").forEach((col) => {
+      col.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        col.classList.add("drag-over");
+      });
+      col.addEventListener("dragleave", () => col.classList.remove("drag-over"));
+      col.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        col.classList.remove("drag-over");
+        if (draggedItemId) {
+          await updateItemTargetDate(draggedItemId, col.dataset.weekDrop);
+        }
+      });
+    });
+
+    workspace.querySelectorAll("[data-bucket-stage]").forEach((bucket) => {
+      bucket.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        bucket.classList.add("drag-over");
+      });
+      bucket.addEventListener("dragleave", () => bucket.classList.remove("drag-over"));
+      bucket.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        bucket.classList.remove("drag-over");
+        if (draggedItemId) {
+          await moveStage(draggedItemId, bucket.dataset.bucketStage);
+        }
+      });
+    });
+  }
+
+  function renderKanbanBoard(filtered, filteredPub) {
+    // Also show latest 6 live Substack published items in the Published column alongside tracked ones
+    const trackedPubUrls = new Set(
+      filtered
+        .filter((i) => i.stage === "published")
+        .map((i) => canonUrlClient(liveUrlOf(i)))
+        .filter(Boolean)
+    );
+    const livePubPreview = filteredPub.filter((p) => {
+      const cu = canonUrlClient(p.url);
+      return !cu || !trackedPubUrls.has(cu);
+    }).slice(0, 6);
+
+    const board = $("#kanbanBoard");
+    board.innerHTML = state.stages.map((st) => {
+      const meta = STAGE_META[st] || { label: st, dot: "#89b4fa" };
+      const colItems = filtered.filter((it) => it.stage === st);
+      const totalInCol = st === "published" ? colItems.length + livePubPreview.length : colItems.length;
+
+      const cardsHtml = colItems.map((it) => {
+        const pCol = pillarColor(it.pillar);
+        const nextStageIdx = state.stages.indexOf(st) + 1;
+        const nextStage = nextStageIdx < state.stages.length ? state.stages[nextStageIdx] : null;
+        const linkedUrl = liveUrlOf(it);
+        const openUrl = linkedUrl || substackComposeUrl(it.format);
+        const pubDate = publishedDateOf(it);
+        const mp = it.matchedPublished;
+        const openTitle = linkedUrl
+          ? `Open ${it.format || "post"} in Substack (${linkedUrl})`
+          : `Compose ${it.format || "post"} on Substack`;
+        return `<article class="card" draggable="true" data-id="${esc(it.id)}">
+          <div class="card-top">
+            <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+            ${st === "published"
+              ? `<span class="pill pill-published">✓ Published${pubDate ? ` · ${esc(shortDate(pubDate))}` : ""}</span>`
+              : (mp
+                ? `<span class="pill pill-live-match" title="Detected live on Substack">Live · ${esc(shortDate(mp.date) || "Match")}</span>`
+                : (it.ndaa ? `<span class="pill pill-ndaa">${esc(it.ndaa)}</span>` : ""))}
+          </div>
+          <div class="card-title">${esc(it.title)}</div>
+          ${it.subtitle || it.notes ? `<div class="card-sub">${esc(it.subtitle || it.notes)}</div>` : ""}
+          <div class="card-tags">
+            <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(it.pillar)}</span>
+            <span class="pill pill-neutral">${esc(it.section)}</span>
+            ${geminiReasonPill("pipeline", it.id)}
+          </div>
+          <div class="card-footer">
+            <span>${it.vaultPath ? "📄 Vault" : "💡 Card"}${it.wordCount ? ` · ${it.wordCount}w` : ""}${st === "published" ? (pubDate ? ` · ${shortDate(pubDate)}` : "") : (it.targetDate ? ` · ${shortDate(it.targetDate)}` : "")}</span>
+            <div style="display:flex;gap:4px;">
+              ${mp ? `<button class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published on Substack">Publish ✓</button>` : ""}
+              <button class="card-mini-btn ${st === "published" && linkedUrl ? "card-mini-btn-ok" : (linkedUrl ? "card-mini-btn-accent" : "")}" data-open-url="${esc(openUrl)}" title="${esc(openTitle)}">${st === "published" && linkedUrl ? "Live ↗" : (linkedUrl ? "Substack ↗" : "Compose ↗")}</button>
+              ${nextStage ? `<button class="card-mini-btn" data-advance="${esc(it.id)}" data-next="${esc(nextStage)}" title="Move to ${esc(STAGE_META[nextStage].label)}">→</button>` : ""}
+            </div>
+          </div>
+        </article>`;
+      }).join("");
+
+      const livePubHtml = st === "published" ? livePubPreview.map((p) => {
+        const pCol = pillarColor(p.pillar);
+        return `<article class="card" data-open-live="${esc(p.url)}" style="opacity:0.86;">
+          <div class="card-top">
+            <span class="pill pill-format-${esc(p.format)}">${esc(p.format)}</span>
+            <span class="muted" style="font-size:10.5px;">${esc(shortDate(p.date))}</span>
+          </div>
+          <div class="card-title">${esc(p.title)}</div>
+          <div class="card-tags">
+            <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(p.pillar)}</span>
+            <span class="pill pill-neutral">${esc(p.section)}</span>
+          </div>
+          <div class="card-footer">
+            <span>Live on Substack</span>
+            ${p.url ? `<button class="card-mini-btn card-mini-btn-accent" data-open-url="${esc(p.url)}" title="Open on Substack (${esc(p.url)})">Substack ↗</button>` : ""}
+          </div>
+        </article>`;
+      }).join("") : "";
+
+      const bodyHtml = (cardsHtml + livePubHtml) || `<div class="empty-state">Drop a card here or add a new ${esc(meta.label.toLowerCase())} item</div>`;
+
+      return `<div class="kanban-col" data-stage="${esc(st)}">
+        <div class="kanban-col-header">
+          <div class="col-title-wrap">
+            <span class="kpi-dot" style="background:${meta.dot}"></span>
+            <span>${esc(meta.label)}</span>
+          </div>
+          <span class="col-count">${totalInCol}</span>
+        </div>
+        <div class="kanban-cards">${bodyHtml}</div>
+      </div>`;
+    }).join("");
+
+    // Bind card events & drag-drop
+    board.querySelectorAll(".card[data-id]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        openDrawer(el.dataset.id);
+      });
+      el.addEventListener("dragstart", () => {
+        draggedItemId = el.dataset.id;
+        el.classList.add("dragging");
+      });
+      el.addEventListener("dragend", () => {
+        draggedItemId = null;
+        el.classList.remove("dragging");
+        board.querySelectorAll(".kanban-col.drag-over").forEach((c) => c.classList.remove("drag-over"));
+      });
+    });
+
+    board.querySelectorAll(".card[data-open-live]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        openExternal(el.dataset.openLive);
+      });
+    });
+
+    board.querySelectorAll("[data-open-url]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openExternal(btn.dataset.openUrl);
+      });
+    });
+
+    board.querySelectorAll("[data-advance]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await moveStage(btn.dataset.advance, btn.dataset.next);
+      });
+    });
+
+    board.querySelectorAll("[data-reconcile-card]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const it = (state.items || []).find((x) => x.id === btn.dataset.reconcileCard);
+        if (!it?.matchedPublished) return;
+        await reconcileItems([{ id: it.id, url: it.matchedPublished.url, date: it.matchedPublished.date }]);
+      });
+    });
+
+    board.querySelectorAll(".kanban-col").forEach((col) => {
+      col.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        col.classList.add("drag-over");
+      });
+      col.addEventListener("dragleave", () => col.classList.remove("drag-over"));
+      col.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        col.classList.remove("drag-over");
+        if (draggedItemId) {
+          await moveStage(draggedItemId, col.dataset.stage);
+        }
+      });
+    });
+  }
+
+  async function moveStage(id, newStage) {
+    try {
+      await apiPost("/api/items/update", { id, stage: newStage });
+      showToast(`Moved to ${STAGE_META[newStage]?.label || newStage}`);
+      await refreshState(false);
+    } catch {
+      showToast("Failed to update stage");
+    }
+  }
+
+  // ---- VIEW 2: Open Brain Ideas ----
+  function renderBrain() {
+    const brain = state.brain || {};
+    const underP = (brain.underservedPillars || []).map((p) =>
+      `<span class="pill pill-neutral" style="border-color:${esc(pillarColor(p))}55;color:${esc(pillarColor(p))}">${esc(p)}</span>`
+    ).join(" ");
+    const underF = (brain.underservedFormats || []).map((f) =>
+      `<span class="pill pill-format-${esc(f)}">${esc(f)}</span>`
+    ).join(" ");
+
+    $("#brainBanner").innerHTML = `
+      <div>
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:3px;">Open Brain Idea Engine · Google Drive (<code>W/Write</code>)</div>
+        <div class="muted" style="font-size:12px;">Scanned <strong>${brain.scanned || 0}</strong> active notes across Quick Captures, Concepts &amp; Themes, Podcast Prep, Projects, and Course Modules.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="muted" style="font-size:11px;font-weight:700;">NEEDS LOVE NEXT:</span>
+        ${underP || '<span class="muted">Balanced</span>'}
+        ${underF}
+      </div>
+    `;
+
+    const q = ($("#brainSearch").value || "").trim().toLowerCase();
+    const fSource = $("#brainSource").value;
+    const fPillar = $("#brainPillar").value;
+    const fFormat = $("#brainFormat").value;
+
+    const list = rankByGemini("brain", (brain.suggestions || []).filter((s) => {
+      if (fSource && s.sourceBucket !== fSource) return false;
+      if (fPillar && s.suggestedPillar !== fPillar) return false;
+      if (fFormat && s.suggestedFormat !== fFormat) return false;
+      if (q) {
+        const hay = `${s.title} ${s.excerpt} ${s.sourceBucket} ${(s.tags || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (!matchesAdvancedFilters("brain", s)) return false;
+      return true;
+    }));
+
+    renderGeminiUiForScope("brain");
+
+    const grid = $("#ideasGrid");
+    if (list.length === 0) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No matching Open Brain ideas found. Try clearing filters or restoring dismissed seeds.</div>`;
+      return;
+    }
+
+    grid.innerHTML = list.map((s) => {
+      const pCol = pillarColor(s.suggestedPillar);
+      return `<article class="idea-card">
+        <div class="card-top">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span class="pill pill-format-${esc(s.suggestedFormat)}">${esc(s.suggestedFormat)}</span>
+            <span class="pill pill-neutral">${esc(s.sourceBucket)}</span>
+            ${s.suggestedNdaa ? `<span class="pill pill-ndaa">${esc(s.suggestedNdaa)}</span>` : ""}
+          </div>
+          <span class="muted" style="font-size:11px;">${s.wordCount ? `${s.wordCount}w` : ""}</span>
+        </div>
+        <div class="card-title" style="font-size:13.5px;">${esc(s.title)}</div>
+        <div class="idea-excerpt">${esc(s.excerpt || "Click Preview or Open File to inspect this Open Brain note.")}</div>
+        <div class="card-tags">
+          <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(s.suggestedPillar)}</span>
+          <span class="pill pill-neutral">${esc(s.suggestedSection)}</span>
+          ${geminiReasonPill("brain", s.id)}
+          ${(s.reasons || []).map((r) => `<span class="pill pill-reason">${esc(r)}</span>`).join("")}
+        </div>
+        <div class="idea-actions">
+          <button class="btn btn-primary btn-sm" data-promote-draft="${esc(s.id)}">Create Draft .md</button>
+          <button class="btn btn-sm" data-promote-idea="${esc(s.id)}">+ Add to Ideas</button>
+          ${s.path ? `<button class="btn btn-ghost btn-sm" data-preview="${esc(s.path)}" data-title="${esc(s.title)}">Preview</button>` : ""}
+          ${s.path ? `<button class="btn btn-ghost btn-sm" data-open-file="${esc(s.path)}">Open ↗</button>` : ""}
+          <button class="btn btn-ghost btn-sm" style="margin-left:auto;" data-dismiss="${esc(s.id)}" title="Hide suggestion">✕</button>
+        </div>
+      </article>`;
+    }).join("");
+
+    const byId = Object.fromEntries(list.map((s) => [s.id, s]));
+
+    grid.querySelectorAll("[data-promote-idea]").forEach((btn) => {
+      btn.addEventListener("click", () => promoteSuggestion(byId[btn.dataset.promoteIdea], false));
+    });
+    grid.querySelectorAll("[data-promote-draft]").forEach((btn) => {
+      btn.addEventListener("click", () => promoteSuggestion(byId[btn.dataset.promoteDraft], true));
+    });
+    grid.querySelectorAll("[data-open-file]").forEach((btn) => {
+      btn.addEventListener("click", () => openExternal(btn.dataset.openFile));
+    });
+    grid.querySelectorAll("[data-preview]").forEach((btn) => {
+      btn.addEventListener("click", () => openNotePreview(btn.dataset.preview, btn.dataset.title));
+    });
+    grid.querySelectorAll("[data-dismiss]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await apiPost("/api/brain/dismiss", { id: btn.dataset.dismiss });
+        showToast("Suggestion dismissed");
+        await refreshState(false);
+      });
+    });
+  }
+
+  async function promoteSuggestion(s, createDraft) {
+    if (!s) return;
+    try {
+      const res = await apiPost("/api/items", {
+        title: s.title,
+        subtitle: "",
+        stage: createDraft ? "outline" : "idea",
+        format: s.suggestedFormat || "article",
+        pillar: s.suggestedPillar || "Behind the Syllabus",
+        section: s.suggestedSection || "What Transfers",
+        ndaa: s.suggestedNdaa || "",
+        sourcePath: s.relPath || s.path || "",
+        notes: s.excerpt || "",
+        createVaultDraft: createDraft,
+      });
+      showToast(createDraft ? "Compiled vault draft in 03_Outputs/Substack/" : "Added to Pipeline Ideas");
+      await refreshState(false);
+      if (res.item?.id) openDrawer(res.item.id);
+    } catch {
+      showToast("Failed to promote idea");
+    }
+  }
+
+  // ---- VIEW 3: Published & Analytics ----
+  function renderBarChart(title, entries, colorFn) {
+    const maxVal = Math.max(1, ...entries.map(([, v]) => v));
+    const total = entries.reduce((acc, [, v]) => acc + v, 0);
+    const rows = entries.map(([label, val]) => {
+      const pct = Math.round((val / maxVal) * 100);
+      const share = total ? Math.round((val / total) * 100) : 0;
+      return `<div class="bar-row">
+        <div class="bar-row-top">
+          <span>${esc(label)}</span>
+          <span class="muted">${val} (${share}%)</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${pct}%;background:${esc(colorFn(label))};"></div>
+        </div>
+      </div>`;
+    }).join("");
+    return `<div class="chart-card">
+      <div class="chart-title">${esc(title)}</div>
+      ${rows || '<div class="muted" style="font-size:12px;">No data yet</div>'}
+    </div>`;
+  }
+
+  function renderPublished() {
+    const an = state.analytics || {};
+    const pillarEntries = (state.pillars || []).map((p) => [p.name, an.pillars?.[p.name] || 0]);
+    const sectionEntries = (state.sections || []).map((s) => [s.name, an.sections?.[s.name] || 0]);
+    const fmtColors = { article: "#89b4fa", note: "#cba6f7", podcast: "#f9e2af", video: "#f38ba8", live: "#94e2d5" };
+    const formatEntries = state.formats.map((f) => [f, an.formats?.[f] || 0]);
+    const ndaaEntries = state.ndaaStages.map((n) => [n, an.ndaa?.[n] || 0]);
+
+    $("#analyticsGrid").innerHTML =
+      renderBarChart("Business Pillar Balance", pillarEntries, pillarColor) +
+      renderBarChart("Substack Sections", sectionEntries, sectionColor) +
+      renderBarChart("Content Formats", formatEntries, (f) => fmtColors[f] || "#89b4fa") +
+      renderBarChart("NDAA Framework Lens", ndaaEntries, () => "#a6e3a1");
+
+    const q = ($("#pubSearch").value || "").trim().toLowerCase();
+    const fPillar = $("#pubPillar").value;
+    const fSection = $("#pubSection").value;
+    const fFormat = $("#pubFormat").value;
+
+    const list = rankByGemini("published", (state.published || []).filter((p) => {
+      if (fPillar && p.pillar !== fPillar) return false;
+      if (fSection && p.section !== fSection) return false;
+      if (fFormat && p.format !== fFormat) return false;
+      if (q && !`${p.title} ${p.subtitle} ${p.pillar} ${p.section}`.toLowerCase().includes(q)) return false;
+      if (!matchesAdvancedFilters("published", p)) return false;
+      return true;
+    }));
+
+    renderGeminiUiForScope("published");
+
+    const pOpts = (state.pillars || []).map((p) => p.name);
+    const sOpts = (state.sections || []).map((s) => s.name);
+
+    const el = $("#publishedList");
+    if (list.length === 0) {
+      el.innerHTML = `<div class="empty-state">No published items match these filters.</div>`;
+      return;
+    }
+
+    el.innerHTML = list.map((p) => {
+      const liDate = p.shares?.linkedin || "";
+      const xDate = p.shares?.x || "";
+      const liPending = !liDate && pendingShares.has(`${p.url}|linkedin`);
+      const xPending = !xDate && pendingShares.has(`${p.url}|x`);
+
+      const makeSelect = (cls, opts, val, blankLabel) => {
+        let html = `<select class="pub-inline-select ${cls}" data-url="${esc(p.url)}">`;
+        if (blankLabel !== undefined) html += `<option value="">${blankLabel}</option>`;
+        for (const o of opts) {
+          html += `<option value="${esc(o)}" ${o === val ? "selected" : ""}>${esc(o)}</option>`;
+        }
+        return html + "</select>";
+      };
+
+      return `<div class="pub-row">
+        <span class="pill pill-format-${esc(p.format)}">${esc(p.format)}</span>
+        <div style="min-width:0;">
+          <span class="pub-title-link" data-open="${esc(p.url)}" title="${esc(p.title)}">${esc(p.title)}</span>
+          <span class="pub-date">${esc(shortDate(p.date))}${p.taggedManually ? " · tagged" : " · auto"}</span>
+          ${geminiReasonPill("published", p.id)}
+        </div>
+        ${makeSelect("sel-pillar", pOpts, p.pillar)}
+        ${makeSelect("sel-section", sOpts, p.section)}
+        ${makeSelect("sel-ndaa", state.ndaaStages, p.ndaa, "NDAA…")}
+        <div class="share-group">
+          ${p.url ? `<button class="share-chip open-url-chip" data-open="${esc(p.url)}" title="Open ${esc(p.format)} in Substack via default browser">Substack ↗</button>` : ""}
+          <button class="share-chip ${liDate ? "shared" : ""}" data-share-url="${esc(p.url)}" data-platform="linkedin" data-shared="${liDate ? "1" : ""}" data-title="${esc(p.title)}" title="${liDate ? "Click to undo LinkedIn share" : "Share on LinkedIn"}">
+            ${liDate ? `LI ✓ ${shortDate(liDate)}` : "LinkedIn"}
+          </button>
+          ${liPending ? `<button class="share-chip shared" data-mark-url="${esc(p.url)}" data-platform="linkedin">✓ Mark</button>` : ""}
+          <button class="share-chip ${xDate ? "shared" : ""}" data-share-url="${esc(p.url)}" data-platform="x" data-shared="${xDate ? "1" : ""}" data-title="${esc(p.title)}" title="${xDate ? "Click to undo X share" : "Share on X"}">
+            ${xDate ? `X ✓ ${shortDate(xDate)}` : "X"}
+          </button>
+          ${xPending ? `<button class="share-chip shared" data-mark-url="${esc(p.url)}" data-platform="x">✓ Mark</button>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+
+    el.querySelectorAll("[data-open]").forEach((a) => {
+      a.addEventListener("click", () => openExternal(a.dataset.open));
+    });
+    el.querySelectorAll(".sel-pillar").forEach((sel) => {
+      sel.addEventListener("change", () => tagPublished(sel.dataset.url, { pillar: sel.value }));
+    });
+    el.querySelectorAll(".sel-section").forEach((sel) => {
+      sel.addEventListener("change", () => tagPublished(sel.dataset.url, { section: sel.value }));
+    });
+    el.querySelectorAll(".sel-ndaa").forEach((sel) => {
+      sel.addEventListener("change", () => tagPublished(sel.dataset.url, { ndaa: sel.value }));
+    });
+    el.querySelectorAll("[data-share-url]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const url = btn.dataset.shareUrl;
+        const platform = btn.dataset.platform;
+        if (btn.dataset.shared === "1") {
+          await apiPost("/api/published/share", { url, platform, undo: true });
+          showToast(`Unmarked ${platform} share`);
+          await refreshState(false);
+        } else {
+          openExternal(shareUrl(platform, { url, title: btn.dataset.title }));
+          pendingShares.add(`${url}|${platform}`);
+          renderPublished();
+        }
+      });
+    });
+    el.querySelectorAll("[data-mark-url]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const url = btn.dataset.markUrl;
+        const platform = btn.dataset.platform;
+        pendingShares.delete(`${url}|${platform}`);
+        await apiPost("/api/published/share", { url, platform, undo: false });
+        showToast(`Marked shared on ${platform}`);
+        await refreshState(false);
+      });
+    });
+  }
+
+  async function tagPublished(url, patch) {
+    try {
+      await apiPost("/api/published/tag", { url, ...patch });
+      showToast("Updated post classification");
+      await refreshState(false);
+    } catch {
+      showToast("Could not save tag");
+    }
+  }
+
+  // ---- VIEW 4: Pillars & Sections ----
+  function renderTaxonomy() {
+    const pillars = state.pillars || [];
+    const sections = state.sections || [];
+
+    $("#pillarsEditor").innerHTML = pillars.map((p, idx) => `
+      <div class="tax-item" data-p-idx="${idx}">
+        <div class="tax-row">
+          <input type="color" class="p-color" value="${esc(p.color || "#89b4fa")}" />
+          <input type="text" class="p-name" value="${esc(p.name)}" placeholder="Pillar name" style="flex:1;font-weight:600;" />
+          <input type="number" class="p-target" value="${Number(p.weeklyTarget || 1)}" min="0" max="14" style="width:62px;" title="Weekly target" />
+          <button class="btn btn-ghost btn-sm p-del" title="Remove">✕</button>
+        </div>
+        <div class="tax-row">
+          <input type="text" class="p-desc" value="${esc(p.description || "")}" placeholder="Short description" style="flex:1;" />
+        </div>
+      </div>
+    `).join("") + `<div style="display:flex;justify-content:flex-end;"><button class="btn btn-primary btn-sm" id="btnSavePillars">Save Pillars</button></div>`;
+
+    $("#sectionsEditor").innerHTML = sections.map((s, idx) => `
+      <div class="tax-item" data-s-idx="${idx}">
+        <div class="tax-row">
+          <input type="color" class="s-color" value="${esc(s.color || "#94e2d5")}" />
+          <input type="text" class="s-name" value="${esc(s.name)}" placeholder="Substack section name" style="flex:1;font-weight:600;" />
+          <input type="text" class="s-subid" value="${s.substackSectionId ?? ""}" placeholder="Section ID" style="width:92px;" title="Optional Substack section_id" />
+          <button class="btn btn-ghost btn-sm s-del" title="Remove">✕</button>
+        </div>
+        <div class="tax-row">
+          <input type="text" class="s-desc" value="${esc(s.description || "")}" placeholder="Section focus" style="flex:1;" />
+        </div>
+      </div>
+    `).join("") + `<div style="display:flex;justify-content:flex-end;"><button class="btn btn-primary btn-sm" id="btnSaveSections">Save Sections</button></div>`;
+
+    $("#pillarsEditor").querySelectorAll(".p-del").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.closest(".tax-item").dataset.pIdx);
+        const next = pillars.filter((_, i) => i !== idx);
+        await apiPost("/api/taxonomy", { pillars: next });
+        showToast("Removed pillar");
+        await refreshState(false);
+      });
+    });
+
+    $("#sectionsEditor").querySelectorAll(".s-del").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.closest(".tax-item").dataset.sIdx);
+        const next = sections.filter((_, i) => i !== idx);
+        await apiPost("/api/taxonomy", { sections: next });
+        showToast("Removed section");
+        await refreshState(false);
+      });
+    });
+
+    $("#btnSavePillars").addEventListener("click", async () => {
+      const next = Array.from($("#pillarsEditor").querySelectorAll(".tax-item")).map((row, idx) => {
+        const name = row.querySelector(".p-name").value.trim() || `Pillar ${idx + 1}`;
+        return {
+          id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+          name,
+          color: row.querySelector(".p-color").value,
+          weeklyTarget: Number(row.querySelector(".p-target").value) || 1,
+          description: row.querySelector(".p-desc").value.trim(),
+        };
+      });
+      await apiPost("/api/taxonomy", { pillars: next });
+      showToast("Saved business pillars");
+      await refreshState(false);
+    });
+
+    $("#btnSaveSections").addEventListener("click", async () => {
+      const next = Array.from($("#sectionsEditor").querySelectorAll(".tax-item")).map((row, idx) => {
+        const name = row.querySelector(".s-name").value.trim() || `Section ${idx + 1}`;
+        const rawId = row.querySelector(".s-subid").value.trim();
+        return {
+          id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+          name,
+          substackSectionId: /^\d+$/.test(rawId) ? Number(rawId) : null,
+          color: row.querySelector(".s-color").value,
+          description: row.querySelector(".s-desc").value.trim(),
+        };
+      });
+      await apiPost("/api/taxonomy", { sections: next });
+      showToast("Saved Substack sections");
+      await refreshState(false);
+    });
+
+    const gem = state.gemini || {};
+    const gPill = $("#geminiStatusPill");
+    if (gPill) {
+      if (gem.activeBackend === "api") {
+        gPill.textContent = `Gemini API Connected (${gem.model}) ✓`;
+        gPill.className = "pill pill-published";
+      } else if (gem.activeBackend === "agy") {
+        gPill.textContent = `Antigravity CLI (agy) Ready ✓`;
+        gPill.className = "pill pill-published";
+      } else if (gem.activeBackend === "cli") {
+        gPill.textContent = `Gemini CLI Ready (${gem.model}) ✓`;
+        gPill.className = "pill pill-published";
+      } else {
+        gPill.textContent = "Not Configured";
+        gPill.className = "pill pill-neutral";
+      }
+    }
+
+    const gBox = $("#geminiSettingsBox");
+    if (gBox) {
+      const models = gem.supportedModels || [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }];
+      const modeOpts = [
+        ["auto", "Auto (API Key → Antigravity CLI → Gemini CLI)"],
+        ["agy", "Antigravity CLI (agy · Google / Gemini Pro account)"],
+        ["api", "Gemini API Key Only (Google AI Studio · Direct HTTPS)"],
+        ["cli", "Gemini CLI Only (gemini)"],
+      ].map(([v, lbl]) => `<option value="${v}" ${(gem.mode || "auto") === v ? "selected" : ""}>${lbl}</option>`).join("");
+      const modelOpts = models.map((m) => `<option value="${esc(m.id)}" ${(gem.model || "gemini-2.5-pro") === m.id ? "selected" : ""}>${esc(m.label || m.id)}</option>`).join("");
+
+      gBox.innerHTML = `
+        <div class="gemini-settings-grid">
+          <label class="field">
+            <span>Auth Backend</span>
+            <select id="gemCfgMode">${modeOpts}</select>
+          </label>
+          <label class="field">
+            <span>Gemini Model</span>
+            <select id="gemCfgModel">${modelOpts}</select>
+          </label>
+          <label class="field">
+            <span>Local Gemini API Key (optional · stored 0600 locally, never synced)</span>
+            <input type="password" id="gemCfgKey" placeholder="${gem.apiKeyStatus === "ok" ? "Key saved locally (paste new key to replace)" : "Paste Google AI Studio key (AIza…)"}" autocomplete="off" />
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+          <button type="button" class="btn btn-gemini btn-sm" id="btnGemSaveCfg">Save Gemini Settings</button>
+          <button type="button" class="btn btn-sm" id="btnGemTestCfg">Test Connection</button>
+          ${gem.apiKeyStatus === "ok" && gem.apiKeySource === "local-file" ? `<button type="button" class="btn btn-ghost btn-sm" id="btnGemClearKey">Clear Saved Key</button>` : ""}
+          <span class="muted" id="gemTestOut" style="font-size:11.5px;"></span>
+        </div>
+        <div class="muted" style="font-size:11.5px;display:flex;flex-direction:column;gap:4px;margin-top:4px;">
+          <div><strong>Antigravity CLI (<code>agy</code>):</strong> ${gem.agyAvailable ? `<code>${esc(gem.agyPath)}</code> ✓ (uses your signed-in Google / Gemini Pro Antigravity account — no API key needed)` : `Not found on PATH`}</div>
+          <div><strong>API Key Status:</strong> <code>${esc(gem.apiKeyStatus || "unconfigured")}</code>${gem.apiKeySource ? ` (${esc(gem.apiKeySource)})` : ""} · <strong>Local File:</strong> <code>${esc(gem.keyFilePath || "~/.config/substack-studio/gemini-key")}</code></div>
+          <div><strong>Privacy:</strong> Only non-restricted note metadata (titles, pillars, tags, word counts, and short excerpts) is sent. Restricted folders and private notes are never included.</div>
+        </div>
+      `;
+
+      $("#btnGemSaveCfg")?.addEventListener("click", async () => {
+        try {
+          const payload = {
+            mode: $("#gemCfgMode").value,
+            model: $("#gemCfgModel").value,
+          };
+          const rawKey = ($("#gemCfgKey").value || "").trim();
+          if (rawKey) payload.apiKey = rawKey;
+          await apiPost("/api/gemini/config", payload);
+          showToast("Saved Gemini Pro settings");
+          await refreshState(false);
+        } catch (err) {
+          showToast(err?.message || "Could not save Gemini settings");
+        }
+      });
+
+      $("#btnGemClearKey")?.addEventListener("click", async () => {
+        try {
+          await apiPost("/api/gemini/config", { clearKey: true });
+          showToast("Cleared saved Gemini API key");
+          await refreshState(false);
+        } catch {
+          showToast("Could not clear API key");
+        }
+      });
+
+      $("#btnGemTestCfg")?.addEventListener("click", async () => {
+        const out = $("#gemTestOut");
+        if (out) out.textContent = "Testing connection…";
+        try {
+          const res = await apiPost("/api/gemini/test", {
+            mode: $("#gemCfgMode").value,
+            model: $("#gemCfgModel").value,
+          });
+          if (out) out.textContent = `✓ ${res.message} (${res.latencyMs}ms)`;
+          showToast(res.message);
+        } catch (err) {
+          if (out) out.textContent = `✕ ${err?.message || "Connection test failed"}`;
+          showToast(err?.message || "Connection test failed");
+        }
+      });
+    }
+
+    const cs = state.substack?.cookieStatus || "unconfigured";
+    const pill = $("#cookieStatusPill");
+    pill.textContent = cs === "ok" ? "Live Drafts Connected ✓" : `Live Drafts Cookie: ${cs}`;
+    pill.className = `pill ${cs === "ok" ? "pill-ndaa" : "pill-neutral"}`;
+
+    const pubHost = (() => {
+      try {
+        return new URL(state.publicationUrl || "https://example.substack.com").hostname.replace(/^www\./, "");
+      } catch {
+        return state.publicationUrl || "your-publication.substack.com";
+      }
+    })();
+
+    $("#syncInfoBox").innerHTML = `
+      <div><strong>Publication:</strong> <code>${esc(state.publicationUrl)}</code> · <strong>Published synced:</strong> ${state.substack?.totalPublished || 0} items (public API + Notes)</div>
+      <div><strong>Vault Tracker File:</strong> <code>${esc(state.vaultPath)}/99_System/Publishing/publication-manager.json</code> (atomic writes, sync-safe)</div>
+      <div><strong>Syndication File:</strong> <code>${esc(state.vaultPath)}/99_System/Publishing/syndication.json</code></div>
+      <div><strong>Optional Live Substack Drafts:</strong> To mirror drafts from Substack directly in the Pipeline bar, copy <code>connect.sid</code> from DevTools → Application → Cookies on <code>${esc(pubHost)}</code> and run:<br/>
+      <code>(umask 077; mkdir -p ~/.config/substack-studio &amp;&amp; read -rs c &amp;&amp; printf '%s\\n' "$c" &gt; ~/.config/substack-studio/substack-cookie)</code></div>
+    `;
+  }
+
+  // ---- Slide-Over Drawer ----
+  function openDrawer(itemId) {
+    const it = (state.items || []).find((x) => x.id === itemId);
+    if (!it) return;
+    activeDrawerId = itemId;
+
+    $("#drawerEyebrow").textContent = `${(it.format || "article").toUpperCase()} · ${(STAGE_META[it.stage]?.label || it.stage).toUpperCase()}`;
+    $("#drawerHeading").textContent = it.title;
+
+    const pOpts = (state.pillars || []).map((p) => `<option value="${esc(p.name)}" ${p.name === it.pillar ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    const sOpts = (state.sections || []).map((s) => `<option value="${esc(s.name)}" ${s.name === it.section ? "selected" : ""}>${esc(s.name)}</option>`).join("");
+    const stOpts = state.stages.map((st) => `<option value="${esc(st)}" ${st === it.stage ? "selected" : ""}>${esc(STAGE_META[st].label)}</option>`).join("");
+    const fOpts = state.formats.map((f) => `<option value="${esc(f)}" ${f === it.format ? "selected" : ""}>${esc(f)}</option>`).join("");
+    const nOpts = `<option value="">None</option>` + state.ndaaStages.map((n) => `<option value="${esc(n)}" ${n === it.ndaa ? "selected" : ""}>${esc(n)}</option>`).join("");
+
+    const checks = CHECKLISTS[it.format || "article"] || CHECKLISTS.article;
+    const savedChecks = it.checklist || {};
+    const checklistHtml = checks.map((label, idx) => {
+      const done = !!savedChecks[String(idx)];
+      return `<label class="checklist-item ${done ? "done" : ""}">
+        <input type="checkbox" class="dr-chk" data-cidx="${idx}" ${done ? "checked" : ""} />
+        <span>${esc(label)}</span>
+      </label>`;
+    }).join("");
+
+    const savedSpinoffs = it.spinoffs || {};
+    const spinoffChecksHtml = SPINOFFS.map((s) => {
+      const done = !!savedSpinoffs[s.key];
+      return `<label class="checklist-item ${done ? "done" : ""}">
+        <input type="checkbox" class="dr-spinoff" data-skey="${esc(s.key)}" ${done ? "checked" : ""} />
+        <span>${esc(s.label)}</span>
+      </label>`;
+    }).join("");
+
+    const pubDate = publishedDateOf(it);
+    const liveUrl = liveUrlOf(it);
+    const drawerStatusBanner = it.stage === "published"
+      ? `<div class="drawer-status-banner">
+          <div>
+            <strong>✓ Published on Substack</strong>${pubDate ? ` · ${esc(shortDate(pubDate))}` : ""}
+            ${it.autoPublished ? `<div class="muted" style="font-size:11px;">Auto-synced via ${esc(it.autoPublishedReason || "live match")}</div>` : ""}
+          </div>
+          ${liveUrl ? `<button type="button" class="btn btn-sm card-mini-btn-ok" id="btnDrBannerLive">Open Live Post ↗</button>` : ""}
+        </div>`
+      : (it.matchedPublished
+        ? `<div class="drawer-status-banner">
+            <div>
+              <strong>✦ Live Post Detected on Substack</strong>${it.matchedPublished.date ? ` · ${esc(shortDate(it.matchedPublished.date))}` : ""}
+              <div class="muted" style="font-size:11px;">Matched by ${esc(it.matchedPublished.reason || "title")}: “${esc(it.matchedPublished.title || "")}”</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              ${it.matchedPublished.url ? `<button type="button" class="btn btn-ghost btn-sm" id="btnDrBannerLive">View Live ↗</button>` : ""}
+              <button type="button" class="btn btn-sm card-mini-btn-ok" id="btnDrBannerReconcile">Mark Published ✓</button>
+            </div>
+          </div>`
+        : "");
+
+    $("#drawerBody").innerHTML = `
+      ${drawerStatusBanner}
+      <label class="field">
+        <span>Title</span>
+        <input type="text" id="drTitle" value="${esc(it.title)}" />
+      </label>
+      <label class="field">
+        <span>Subtitle / Hook</span>
+        <input type="text" id="drSubtitle" value="${esc(it.subtitle || "")}" />
+      </label>
+      <div class="field-grid-2">
+        <label class="field"><span>Stage</span><select id="drStage">${stOpts}</select></label>
+        <label class="field"><span>Format</span><select id="drFormat">${fOpts}</select></label>
+      </div>
+      <div class="field-grid-3">
+        <label class="field"><span>Business Pillar</span><select id="drPillar">${pOpts}</select></label>
+        <label class="field"><span>Substack Section</span><select id="drSection">${sOpts}</select></label>
+        <label class="field"><span>NDAA Lens</span><select id="drNdaa">${nOpts}</select></label>
+      </div>
+      <div class="field-grid-3">
+        <label class="field"><span>Target Date</span><input type="date" id="drDate" value="${esc(it.targetDate || "")}" /></label>
+        <label class="field"><span>Published Date</span><input type="date" id="drPublishedDate" value="${esc(pubDate)}" /></label>
+        <div class="field">
+          <label for="drUrl">Substack URL</label>
+          <div class="input-with-action">
+            <input type="url" id="drUrl" value="${esc(it.substackUrl || "")}" placeholder="https://yourpublication.substack.com/p/..." />
+            <button type="button" class="btn btn-sm ${validWebUrl(it.substackUrl) ? "btn-primary" : "btn-ghost"}" id="btnDrOpenUrl" title="${validWebUrl(it.substackUrl) ? "Open URL in default browser" : "Paste a Substack URL to open directly"}" ${validWebUrl(it.substackUrl) ? "" : "disabled"}>Open ↗</button>
+          </div>
+        </div>
+      </div>
+      <label class="field">
+        <span>Working Outline &amp; Notes</span>
+        <textarea id="drNotes" rows="5">${esc(it.notes || "")}</textarea>
+      </label>
+
+      <div class="field">
+        <span>Anchor Pack Spin-Offs</span>
+        <div class="checklist-box" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">${spinoffChecksHtml}</div>
+      </div>
+
+      <div class="field">
+        <span>Pre-Publish Checklist (${esc(it.format || "article")})</span>
+        <div class="checklist-box">${checklistHtml}</div>
+      </div>
+
+      <div class="field">
+        <span>Vault &amp; Substack Actions</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${it.vaultPath
+            ? `<button class="btn btn-sm" id="btnDrOpenVault" title="Open draft in Write">Open Draft in Editor ↗</button>
+               <button class="btn btn-ghost btn-sm" id="btnDrPreviewVault">Preview Draft</button>
+               ${String(it.vaultPath).startsWith("03_Outputs/Substack/Queue/") ? `<button class="btn btn-primary btn-sm" id="btnDrPromoteActive" title="Move draft from Queue/ to 03_Outputs/Substack/ Active Desk">Move to Active Desk →</button>` : ""}`
+            : `<button class="btn btn-primary btn-sm" id="btnDrCreateDraft">${it.sourcePath ? "+ Compile Draft from Source" : "+ Create Vault Draft .md"}</button>`}
+          ${it.sourcePath ? `<button class="btn btn-ghost btn-sm" id="btnDrOpenSource">Open Source Seed ↗</button>` : ""}
+          ${it.matchedPublished && it.stage !== "published"
+            ? `<button class="btn btn-primary btn-sm" id="btnDrMarkMatchedPublished" title="Live post found: ${esc(it.matchedPublished.url)}">Mark Published (Live Match) ✓</button>`
+            : ""}
+          <button class="btn btn-primary btn-sm" id="btnDrOpenSubstack">
+            ${validWebUrl(it.substackUrl) ? `Open ${esc(it.format || "post")} in Substack ↗` : `Compose ${esc(it.format || "post")} on Substack ↗`}
+          </button>
+        </div>
+      </div>
+    `;
+
+    const canArchiveDraft = Boolean(
+      it.vaultPath
+      && String(it.vaultPath).startsWith("03_Outputs/Substack/")
+      && !String(it.vaultPath).startsWith("03_Outputs/Substack/Published/")
+    );
+    $("#drawerFooter").innerHTML = `
+      <div style="display:flex;gap:8px;align-items:center;">
+        ${canArchiveDraft
+          ? `<button class="btn btn-warn btn-sm" id="btnDrArchive" title="Non-destructively set status: archived, move draft to 04_Archive/Retired_Substack_Drafts/, log in change-log.md, and remove from Studio">Archive / Retire</button>`
+          : `<button class="btn btn-danger btn-sm" id="btnDrRemove" title="Removes card from tracker; never deletes vault files">Remove Card</button>`}
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-ghost" id="btnDrCancel">Close</button>
+        <button class="btn btn-primary" id="btnDrSave">Save Changes</button>
+      </div>
+    `;
+
+    $("#drawerBackdrop").classList.remove("hidden");
+    $("#itemDrawer").classList.remove("hidden");
+
+    const syncDrawerUrlControls = () => {
+      const urlVal = validWebUrl($("#drUrl").value);
+      const fmtVal = $("#drFormat").value || "post";
+      const openUrlBtn = $("#btnDrOpenUrl");
+      const subBtn = $("#btnDrOpenSubstack");
+      if (openUrlBtn) {
+        openUrlBtn.disabled = !urlVal;
+        openUrlBtn.classList.toggle("btn-primary", !!urlVal);
+        openUrlBtn.classList.toggle("btn-ghost", !urlVal);
+        openUrlBtn.title = urlVal ? `Open in default browser: ${urlVal}` : "Paste a Substack URL to open directly";
+      }
+      if (subBtn) {
+        subBtn.textContent = urlVal
+          ? `Open ${fmtVal} in Substack ↗`
+          : `Compose ${fmtVal} on Substack ↗`;
+      }
+    };
+
+    const collectAndSave = async (extra = {}) => {
+      const checklist = {};
+      $("#drawerBody").querySelectorAll(".dr-chk").forEach((c) => {
+        if (c.checked) checklist[c.dataset.cidx] = true;
+      });
+      const spinoffs = {};
+      $("#drawerBody").querySelectorAll(".dr-spinoff").forEach((c) => {
+        if (c.checked) spinoffs[c.dataset.skey] = true;
+      });
+      await apiPost("/api/items/update", {
+        id: itemId,
+        title: $("#drTitle").value.trim() || it.title,
+        subtitle: $("#drSubtitle").value.trim(),
+        stage: $("#drStage").value,
+        format: $("#drFormat").value,
+        pillar: $("#drPillar").value,
+        section: $("#drSection").value,
+        ndaa: $("#drNdaa").value,
+        targetDate: $("#drDate").value,
+        publishedDate: $("#drPublishedDate")?.value || "",
+        substackUrl: normalizeUrl($("#drUrl").value),
+        notes: $("#drNotes").value,
+        checklist,
+        spinoffs,
+        ...extra,
+      });
+      showToast("Saved changes");
+      await refreshState(false);
+    };
+
+    $("#drUrl").addEventListener("input", syncDrawerUrlControls);
+    $("#drFormat").addEventListener("change", syncDrawerUrlControls);
+    $("#btnDrOpenUrl").addEventListener("click", () => {
+      const u = validWebUrl($("#drUrl").value);
+      if (u) openExternal(u);
+    });
+    $("#btnDrSave").addEventListener("click", async () => {
+      await collectAndSave();
+      closeDrawer();
+    });
+    $("#btnDrCancel").addEventListener("click", closeDrawer);
+    $("#btnDrRemove")?.addEventListener("click", async () => {
+      await apiPost("/api/items/remove", { id: itemId });
+      showToast("Removed from pipeline (vault files untouched)");
+      closeDrawer();
+      await refreshState(false);
+    });
+    $("#btnDrArchive")?.addEventListener("click", async () => {
+      const ok = window.confirm(
+        `Archive and retire "${it.title}"?\n\n` +
+        "This will:\n" +
+        "• Set status: archived in the note's YAML frontmatter\n" +
+        "• Move the file to 04_Archive/Retired_Substack_Drafts/\n" +
+        "• Log the move in 00_Context/change-log.md\n" +
+        "• Remove the card from Substack Studio\n\n" +
+        "No files are deleted."
+      );
+      if (!ok) return;
+      try {
+        const res = await apiPost("/api/items/archive", { id: itemId });
+        showToast(res.moved ? "Archived to 04_Archive/Retired_Substack_Drafts/" : "Retired from Substack Studio");
+        closeDrawer();
+        await refreshState(false);
+      } catch {
+        showToast("Could not archive draft");
+      }
+    });
+    $("#btnDrOpenSubstack").addEventListener("click", () => {
+      const u = validWebUrl($("#drUrl").value) || substackComposeUrl($("#drFormat").value);
+      openExternal(u);
+    });
+    $("#btnDrOpenVault")?.addEventListener("click", () => openExternal(it.vaultPath, { app: "write" }));
+    $("#btnDrPreviewVault")?.addEventListener("click", () => openNotePreview(it.vaultPath, it.title));
+    $("#btnDrOpenSource")?.addEventListener("click", () => openExternal(it.sourcePath));
+    $("#btnDrPromoteActive")?.addEventListener("click", async () => {
+      await apiPost("/api/items/promote-active", { id: itemId });
+      showToast("Moved draft to Active Desk (03_Outputs/Substack/)");
+      await refreshState(false);
+      openDrawer(itemId);
+    });
+    $("#btnDrMarkMatchedPublished")?.addEventListener("click", async () => {
+      if (!it.matchedPublished?.url) return;
+      $("#drUrl").value = it.matchedPublished.url;
+      $("#drStage").value = "published";
+      if (it.matchedPublished.date && $("#drPublishedDate")) $("#drPublishedDate").value = it.matchedPublished.date;
+      await collectAndSave({
+        stage: "published",
+        substackUrl: it.matchedPublished.url,
+        publishedDate: it.matchedPublished.date || "",
+      });
+      showToast("Marked published & synced upstream source page");
+      closeDrawer();
+    });
+    $("#btnDrBannerLive")?.addEventListener("click", () => {
+      const targetUrl = liveUrl || validWebUrl(it.matchedPublished?.url);
+      if (targetUrl) openExternal(targetUrl);
+    });
+    $("#btnDrBannerReconcile")?.addEventListener("click", async () => {
+      if (!it.matchedPublished) return;
+      await reconcileItems([{ id: it.id, url: it.matchedPublished.url, date: it.matchedPublished.date }]);
+      closeDrawer();
+    });
+    $("#btnDrCreateDraft")?.addEventListener("click", async () => {
+      await collectAndSave({ createVaultDraft: true });
+      openDrawer(itemId);
+    });
+    $("#drawerBody").querySelectorAll(".dr-chk, .dr-spinoff").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        chk.closest(".checklist-item").classList.toggle("done", chk.checked);
+      });
+    });
+  }
+
+  function closeDrawer() {
+    activeDrawerId = null;
+    $("#drawerBackdrop").classList.add("hidden");
+    $("#itemDrawer").classList.add("hidden");
+  }
+
+  async function openNotePreview(path, title) {
+    previewFilePath = path;
+    $("#previewTitle").textContent = title || "Note";
+    $("#previewContent").textContent = "Loading…";
+    $("#modalBackdrop").classList.remove("hidden");
+    $("#notePreviewModal").classList.remove("hidden");
+    try {
+      const res = await apiGet(`/api/note?path=${encodeURIComponent(path)}`);
+      $("#previewContent").textContent = res.content || "(empty file)";
+    } catch {
+      $("#previewContent").textContent = "Could not load note content.";
+    }
+  }
+
+  function closeModals() {
+    $("#modalBackdrop").classList.add("hidden");
+    $("#newItemModal").classList.add("hidden");
+    $("#notePreviewModal").classList.add("hidden");
+  }
+
+  function openNewModal(preset = {}) {
+    $("#newItemForm").reset();
+    $("#newCreateVaultDraft").checked = true;
+    if (preset.targetDate) $("#newTargetDate").value = preset.targetDate;
+    if (preset.stage) $("#newStage").value = preset.stage;
+    const btn = $("#btnNewOpenUrl");
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.remove("btn-primary");
+      btn.classList.add("btn-ghost");
+    }
+    $("#modalBackdrop").classList.remove("hidden");
+    $("#newItemModal").classList.remove("hidden");
+    setTimeout(() => $("#newTitle").focus(), 40);
+  }
+
+  function renderAll() {
+    if (!state) return;
+    try {
+      const host = new URL(state.publicationUrl || "").hostname.replace(/^www\./, "");
+      if (host) {
+        document.title = `Substack Studio — ${host}`;
+        const subEl = $("#pubSubtitle");
+        if (subEl) subEl.textContent = host;
+      }
+    } catch {
+      // keep default title/subtitle
+    }
+    populateFilterSelects();
+    renderKpis();
+    renderPipeline();
+    renderBrain();
+    renderPublished();
+    renderTaxonomy();
+  }
+
+  async function refreshState(force = false) {
+    const btn = $("#btnSync");
+    btn.textContent = "↻ Syncing…";
+    try {
+      state = await apiGet(force ? "/api/state?force=1" : "/api/state");
+      renderAll();
+      if (state.autoReconciled?.length > 0) {
+        const first = state.autoReconciled[0];
+        const msg = state.autoReconciled.length === 1
+          ? `Auto-marked "${first.liveTitle || first.title}" as Published${first.date ? ` (${shortDate(first.date)})` : ""}`
+          : `Auto-marked ${state.autoReconciled.length} articles as Published from Substack`;
+        showToast(msg);
+      } else if (force) {
+        showToast("Synced Open Brain & Substack");
+      }
+    } catch {
+      showToast("Error loading Substack Studio state");
+    } finally {
+      btn.textContent = "↻ Sync";
+    }
+  }
+
+  // ---- Wire Global Controls ----
+  $$(".tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      activeView = tab.dataset.view;
+      $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+      $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${activeView}`));
+    });
+  });
+
+  $$(".mode-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pipeMode = btn.dataset.pipeMode;
+      localStorage.setItem("substackStudioPipeMode", pipeMode);
+      renderPipeline();
+    });
+  });
+
+  $("#btnTogglePublished")?.addEventListener("click", () => {
+    showPublishedInStudio = !showPublishedInStudio;
+    localStorage.setItem("substackStudioShowPublished", showPublishedInStudio ? "1" : "0");
+    renderPipeline();
+  });
+
+  $("#btnSync").addEventListener("click", () => refreshState(true));
+  $("#btnNewItem").addEventListener("click", () => openNewModal());
+  $("#btnCloseModal").addEventListener("click", closeModals);
+  $("#btnCancelModal").addEventListener("click", closeModals);
+  $("#btnClosePreview").addEventListener("click", closeModals);
+  $("#modalBackdrop").addEventListener("click", closeModals);
+  $("#btnPreviewOpenObsidian").addEventListener("click", () => openExternal(previewFilePath));
+  $("#btnCloseDrawer").addEventListener("click", closeDrawer);
+  $("#drawerBackdrop").addEventListener("click", closeDrawer);
+
+  // Substack quick dropdown
+  $("#btnSubstackMenu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("#substackDropdown").classList.toggle("hidden");
+  });
+  $("#substackDropdown").querySelectorAll("[data-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("#substackDropdown").classList.add("hidden");
+      openExternal(btn.dataset.open);
+    });
+  });
+  $("#substackDropdown").querySelectorAll("[data-open-pub]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("#substackDropdown").classList.add("hidden");
+      const base = (state?.publicationUrl || "https://substack.com").replace(/\/+$/, "");
+      openExternal(`${base}${btn.dataset.openPub}`);
+    });
+  });
+  document.addEventListener("click", () => $("#substackDropdown").classList.add("hidden"));
+
+  // Filters
+  ["#pipeSearch", "#pipePillar", "#pipeSection", "#pipeFormat", "#pipeNdaa"].forEach((id) => {
+    $(id).addEventListener("input", renderPipeline);
+    $(id).addEventListener("change", renderPipeline);
+  });
+  ["#brainSearch", "#brainSource", "#brainPillar", "#brainFormat"].forEach((id) => {
+    $(id).addEventListener("input", renderBrain);
+    $(id).addEventListener("change", renderBrain);
+  });
+  ["#pubSearch", "#pubPillar", "#pubSection", "#pubFormat"].forEach((id) => {
+    $(id).addEventListener("input", renderPublished);
+    $(id).addEventListener("change", renderPublished);
+  });
+
+  // Gemini Pro filter bar controls across all 3 scopes
+  ["pipeline", "brain", "published"].forEach((scope) => {
+    document.querySelector(`[data-gem-run="${scope}"]`)?.addEventListener("click", () => runGeminiFilter(scope));
+    document.querySelector(`[data-gem-clear="${scope}"]`)?.addEventListener("click", () => clearGeminiScope(scope));
+    document.querySelector(`[data-gem-save="${scope}"]`)?.addEventListener("click", () => saveCurrentPreset(scope));
+    $(`#gemInput-${scope}`)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runGeminiFilter(scope);
+      }
+    });
+  });
+
+  $("#btnResetDismissed").addEventListener("click", async () => {
+    await apiPost("/api/brain/reset-dismissed", {});
+    showToast("Restored dismissed suggestions");
+    await refreshState(true);
+  });
+
+  $("#btnAddPillar").addEventListener("click", async () => {
+    const next = [...(state.pillars || []), {
+      id: `pillar-${Date.now()}`,
+      name: "New Pillar",
+      color: "#fab387",
+      description: "",
+      weeklyTarget: 1,
+    }];
+    await apiPost("/api/taxonomy", { pillars: next });
+    await refreshState(false);
+  });
+
+  $("#btnAddSection").addEventListener("click", async () => {
+    const next = [...(state.sections || []), {
+      id: `section-${Date.now()}`,
+      name: "New Section",
+      substackSectionId: null,
+      color: "#89dceb",
+      description: "",
+    }];
+    await apiPost("/api/taxonomy", { sections: next });
+    await refreshState(false);
+  });
+
+  $("#newSubstackUrl").addEventListener("input", () => {
+    const u = validWebUrl($("#newSubstackUrl").value);
+    const btn = $("#btnNewOpenUrl");
+    if (!btn) return;
+    btn.disabled = !u;
+    btn.classList.toggle("btn-primary", !!u);
+    btn.classList.toggle("btn-ghost", !u);
+    btn.title = u ? `Open in default browser: ${u}` : "Paste a Substack URL to open directly";
+  });
+  $("#btnNewOpenUrl").addEventListener("click", () => {
+    const u = validWebUrl($("#newSubstackUrl").value);
+    if (u) openExternal(u);
+  });
+
+  $("#newItemForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await apiPost("/api/items", {
+        title: $("#newTitle").value.trim(),
+        subtitle: $("#newSubtitle").value.trim(),
+        stage: $("#newStage").value,
+        format: $("#newFormat").value,
+        pillar: $("#newPillar").value,
+        section: $("#newSection").value,
+        ndaa: $("#newNdaa").value,
+        targetDate: $("#newTargetDate").value,
+        substackUrl: normalizeUrl($("#newSubstackUrl").value),
+        notes: $("#newNotes").value.trim(),
+        createVaultDraft: $("#newCreateVaultDraft").checked,
+      });
+      closeModals();
+      showToast($("#newCreateVaultDraft").checked ? "Created draft in 03_Outputs/Substack/" : "Added to pipeline");
+      await refreshState(false);
+      if (res.item?.id) openDrawer(res.item.id);
+    } catch {
+      showToast("Could not create item");
+    }
+  });
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeModals();
+      closeDrawer();
+      $("#substackDropdown").classList.add("hidden");
+      return;
+    }
+    const tag = (e.target?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return;
+    if (e.key === "n" || e.key === "N") {
+      e.preventDefault();
+      openNewModal();
+    } else if (e.key === "r" || e.key === "R") {
+      refreshState(true);
+    }
+  });
+
+  refreshState(false);
+})();

@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""Vault / Open Brain scanner for Substack Studio.
+
+Scans a Markdown knowledge vault (e.g. Obsidian / Write) plus optional extra
+folders and curated topic seeds to surface untapped publishing ideas (article,
+note, podcast, video, live) matched to editorial pillars and Substack sections.
+
+Privacy & safety rules:
+- Read-only; never modifies or deletes any scanned note.
+- Never enters Restricted, Personal_Records, People, Journal, Grades, Roster,
+  04_Archive, .obsidian, .trash, or hidden folders.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+from typing import Any
+
+HOME = os.path.expanduser("~")
+
+
+def _discover_default_vault() -> str:
+    env_v = os.environ.get("SUBSTACK_STUDIO_VAULT", "").strip()
+    if env_v:
+        return env_v
+    for cand in (
+        os.path.join(HOME, "Write"),
+        os.path.join(HOME, "Drive", "W", "Write"),
+    ):
+        if os.path.isdir(cand):
+            return cand
+    try:
+        with open("/proc/mounts", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                mp = parts[1].replace("\\040", " ")
+                cand = os.path.join(mp, "Google Drive", "W", "Write")
+                if os.path.isdir(cand):
+                    return cand
+    except OSError:
+        pass
+    return os.path.join(HOME, "Write")
+
+
+DEFAULT_VAULT = _discover_default_vault()
+DEFAULT_DRIVE = os.environ.get("SUBSTACK_STUDIO_DRIVE", "").strip() or os.path.dirname(os.path.dirname(DEFAULT_VAULT))
+DEFAULT_TOPICS = os.environ.get("SUBSTACK_STUDIO_TOPICS", "").strip()
+
+SKIP_NOTE_TYPES = {"moc", "index", "context", "runbook"}
+
+PRIVATE_DIRS = {
+    "Restricted",
+    "Personal_Records",
+    "People",
+    "Journal",
+    "Grades",
+    "Roster",
+    "Rosters",
+    "04_Archive",
+    "99_System",
+    "03_Outputs",
+    ".obsidian",
+    ".trash",
+    ".git",
+    ".stfolder",
+    ".stversions",
+    "node_modules",
+}
+
+PILLAR_KEYWORDS: dict[str, list[str]] = {
+    "Behind the Syllabus": [
+        "syllabus", "syllabi", "curriculum", "course", "lesson", "pedagog",
+        "novice teacher", "teacher trainer", "teacher ed", "classroom",
+        "formative", "rubric", "instruction", "teaching", "seminar",
+        "module", "scaffolding", "assessment", "ndaa", "decision",
+    ],
+    "Student Voice & AI": [
+        "voice", "originality", "detector", "ai ", "genai", "prompt",
+        "academic writing", "paraphras", "hedging", "boosting", "plagiar",
+        "revision", "draft", "essay", "sentence", "clause", "toefl",
+        "student", "writer", "writing", "10/80/10", "llm", "chatgpt",
+        "gemini", "claude", "feedback",
+    ],
+    "Field Notes": [
+        "open brain", "obsidian", "workflow", "linux", "tool", "build",
+        "script", "automation", "teleprompter", "supabase", "google drive",
+        "sync", "terminal", "experiment", "field note", "recap", "podcast",
+        "obs", "audio", "studio", "github", "agent",
+    ],
+}
+
+NDAA_KEYWORDS: dict[str, list[str]] = {
+    "Notice": ["notice", "radar", "spot", "pattern", "signal", "diagnos", "observe", "awareness"],
+    "Decide": ["decide", "judgment", "choice", "choose", "strategy", "policy", "framework", "when to"],
+    "Assess": ["assess", "rubric", "originality", "formative", "grade", "evaluat", "feedback", "check"],
+    "Adapt": ["adapt", "revis", "reclaim", "iterat", "build", "workflow", "transform", "dynamic"],
+}
+
+FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Minimal, dependency-free YAML frontmatter parser."""
+    m = FRONTMATTER_RE.match(text)
+    if not m:
+        return {}, text
+    raw = m.group(1)
+    body = text[m.end():]
+    data: dict[str, Any] = {}
+    current_list_key: str | None = None
+    for line in raw.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if re.match(r"^\s*-\s+", line) and current_list_key:
+            val = re.sub(r"^\s*-\s+", "", line).strip().strip('"').strip("'")
+            if val:
+                data.setdefault(current_list_key, []).append(val)
+            continue
+        kv = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", line)
+        if not kv:
+            current_list_key = None
+            continue
+        key, val = kv.group(1).strip(), kv.group(2).strip()
+        if val == "" or val == "[]":
+            if val == "[]":
+                data[key] = []
+                current_list_key = None
+            else:
+                data[key] = []
+                current_list_key = key
+        elif val.startswith("[") and val.endswith("]"):
+            items = [x.strip().strip('"').strip("'") for x in val[1:-1].split(",") if x.strip()]
+            data[key] = items
+            current_list_key = None
+        else:
+            data[key] = val.strip('"').strip("'")
+            current_list_key = None
+    return data, body
+
+
+def normalize_title(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+
+
+def clean_filename_title(path: str) -> str:
+    stem = os.path.splitext(os.path.basename(path))[0]
+    stem = re.sub(r"^\d{4}-\d{2}-\d{2}[_-]", "", stem)
+    stem = re.sub(r"^\d{2}\.\d{2}[_-]", "", stem)
+    stem = stem.replace("_", " ").strip()
+    return stem
+
+
+def extract_excerpt(body: str, limit: int = 240) -> str:
+    lines = []
+    for raw in body.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("#") or s.startswith("![") or s.startswith("---") or s.startswith("> Auto-generated"):
+            continue
+        s = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", s)
+        s = re.sub(r"\[\[([^\]]+)\]\]", r"\1", s)
+        s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+        s = re.sub(r"[*_`>]", "", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        if len(s) >= 20:
+            lines.append(s)
+        if sum(len(x) for x in lines) >= limit:
+            break
+    joined = " ".join(lines)
+    if len(joined) > limit:
+        joined = joined[: limit - 1].rstrip() + "…"
+    return joined
+
+
+def infer_pillar(text_lower: str, tags: list[str]) -> str:
+    blob = text_lower + " " + " ".join(t.lower() for t in tags)
+    scores: dict[str, int] = {}
+    for pillar, kws in PILLAR_KEYWORDS.items():
+        scores[pillar] = sum(1 for kw in kws if kw in blob)
+    best_pillar = max(scores, key=lambda k: scores[k])
+    if scores[best_pillar] == 0:
+        return "Behind the Syllabus"
+    return best_pillar
+
+
+def infer_ndaa(text_lower: str, tags: list[str]) -> str:
+    blob = text_lower + " " + " ".join(t.lower() for t in tags)
+    best, best_score = "", 0
+    for stage, kws in NDAA_KEYWORDS.items():
+        sc = sum(1 for kw in kws if kw in blob)
+        if sc > best_score:
+            best, best_score = stage, sc
+    return best
+
+
+def infer_format(source_bucket: str, word_count: int, text_lower: str, tags: list[str]) -> str:
+    tag_blob = " ".join(t.lower() for t in tags)
+    if "podcast" in tag_blob or source_bucket == "Podcast Prep" or "episode" in text_lower[:300] or "script" in text_lower[:300]:
+        return "podcast"
+    if "video" in tag_blob or "youtube" in tag_blob or "screencast" in text_lower[:400] or "obs" in tag_blob:
+        return "video"
+    if "live" in tag_blob or "livestream" in tag_blob or "webinar" in text_lower[:300]:
+        return "live"
+    if source_bucket == "Quick Captures" or word_count < 160:
+        return "note"
+    return "article"
+
+
+def infer_section(pillar: str, fmt: str) -> str:
+    if fmt == "note":
+        return "Notes"
+    if pillar == "Field Notes":
+        return "Field Notes & Tools"
+    return "What Transfers"
+
+
+def stable_id(prefix: str, key: str) -> str:
+    return f"{prefix}_{hashlib.sha1(key.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _is_fuse_mount(path: str) -> bool:
+    """Return True if path resides on a FUSE mount (e.g. wickfs/rclone) where deep os.walk is slow."""
+    try:
+        target = os.path.realpath(path)
+        best_mp, best_fstype = "", ""
+        with open("/proc/mounts", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mp, fstype = parts[1].replace("\\040", " "), parts[2]
+                if (target == mp or target.startswith(mp.rstrip("/") + "/")) and len(mp) > len(best_mp):
+                    best_mp, best_fstype = mp, fstype
+        return best_fstype.startswith("fuse.")
+    except OSError:
+        return False
+
+
+def scan_open_brain(
+    vault_path: str = DEFAULT_VAULT,
+    topics_path: str = DEFAULT_TOPICS,
+    existing_titles: set[str] | None = None,
+    existing_paths: set[str] | None = None,
+    dismissed_ids: set[str] | None = None,
+    pillar_counts: dict[str, int] | None = None,
+    format_counts: dict[str, int] | None = None,
+    limit: int = 80,
+    drive_root: str | None = None,
+    extra_dirs: list[str] | None = None,
+) -> dict[str, Any]:
+    """Scan Open Brain folders + topics.json and return scored idea suggestions."""
+    existing_titles = existing_titles or set()
+    existing_paths = existing_paths or set()
+    dismissed_ids = dismissed_ids or set()
+    pillar_counts = pillar_counts or {}
+    format_counts = format_counts or {}
+
+    if not os.path.isdir(vault_path):
+        return {"available": False, "suggestions": [], "scanned": 0, "sources": []}
+
+    suggestions: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    seen_titles: set[str] = set()
+    scanned = 0
+    now = time.time()
+
+    # Determine under-served pillars & formats to boost gap-filling suggestions
+    all_pillars = list(PILLAR_KEYWORDS.keys())
+    min_pillar_count = min((pillar_counts.get(p, 0) for p in all_pillars), default=0)
+    underserved_pillars = {p for p in all_pillars if pillar_counts.get(p, 0) <= min_pillar_count + 1}
+
+    all_formats = ["article", "note", "podcast", "video", "live"]
+    min_fmt_count = min((format_counts.get(f, 0) for f in all_formats), default=0)
+    underserved_formats = {f for f in all_formats if format_counts.get(f, 0) <= min_fmt_count + 1}
+
+    def add_candidate(
+        *,
+        path: str,
+        rel_path: str,
+        source_bucket: str,
+        title: str,
+        excerpt: str,
+        fmt: str,
+        pillar: str,
+        ndaa: str,
+        section: str,
+        tags: list[str],
+        mtime: float,
+        word_count: int,
+        curated: bool = False,
+        substack_status: str = "",
+    ) -> None:
+        norm_t = normalize_title(title)
+        if not norm_t or len(norm_t) < 4:
+            return
+        if path in existing_paths or rel_path in existing_paths or norm_t in existing_titles:
+            return
+        if path in seen_paths or rel_path in seen_paths or norm_t in seen_titles:
+            return
+        sid = stable_id("idea", rel_path or path or norm_t)
+        legacy_sid = stable_id("idea", path or norm_t)
+        if sid in dismissed_ids or legacy_sid in dismissed_ids:
+            return
+
+        seen_paths.add(path)
+        if rel_path:
+            seen_paths.add(rel_path)
+        seen_titles.add(norm_t)
+
+        # Scoring: curated + readiness + recency + richness + pillar/format gap boost
+        age_days = max(0.0, (now - mtime) / 86400.0) if mtime else 365.0
+        recency = max(0.0, 30.0 - min(age_days, 180.0) * 0.15)
+        richness = min(20.0, word_count / 40.0) if word_count > 30 else 4.0
+        gap_boost = (14.0 if pillar in underserved_pillars else 0.0) + (8.0 if fmt in underserved_formats else 0.0)
+        curated_boost = 28.0 if curated else 0.0
+        readiness_boost = {
+            "ready": 24.0,
+            "draft": 18.0,
+            "outline": 14.0,
+            "recorded": 16.0,
+        }.get(substack_status.lower(), 0.0)
+        bucket_boost = {
+            "Curated Open Brain": 18.0,
+            "Podcast Prep": 14.0,
+            "Quick Captures": 12.0,
+            "Projects": 9.0,
+            "Concepts & Themes": 8.0,
+            "Course Modules": 7.0,
+            "Permanent Notes": 6.0,
+        }.get(source_bucket, 5.0)
+
+        reasons = []
+        if curated:
+            reasons.append("Curated seed")
+        if substack_status.lower() in ("ready", "draft", "outline"):
+            reasons.append(f"Substack {substack_status.lower()}")
+        if pillar in underserved_pillars:
+            reasons.append(f"Balances {pillar}")
+        if fmt in underserved_formats:
+            reasons.append(f"Adds {fmt}")
+        if age_days <= 21:
+            reasons.append("Recently edited")
+        if word_count >= 400:
+            reasons.append(f"Rich draft material ({word_count}w)")
+
+        suggestions.append({
+            "id": sid,
+            "title": title[:140],
+            "excerpt": excerpt,
+            "path": rel_path or path,
+            "relPath": rel_path,
+            "sourceBucket": source_bucket,
+            "suggestedFormat": fmt,
+            "suggestedPillar": pillar,
+            "suggestedNdaa": ndaa,
+            "suggestedSection": section,
+            "tags": tags[:6],
+            "wordCount": word_count,
+            "mtime": int(mtime) if mtime else 0,
+            "curated": curated,
+            "substackStatus": substack_status,
+            "score": round(curated_boost + readiness_boost + bucket_boost + recency + richness + gap_boost, 1),
+            "reasons": reasons[:3],
+        })
+
+    # 1. Curated seeds from topics.json
+    if os.path.isfile(topics_path):
+        try:
+            with open(topics_path, encoding="utf-8") as f:
+                tdata = json.load(f)
+            for item in (tdata.get("topics") or []):
+                if not isinstance(item, dict):
+                    continue
+                rel = str(item.get("relPath") or "").strip()
+                full = os.path.join(vault_path, rel) if rel else str(item.get("path") or "").strip()
+                title = str(item.get("title") or "").strip() or clean_filename_title(full)
+                fmt = str(item.get("format") or "article").lower()
+                if fmt == "guide":
+                    fmt = "article"
+                excerpt, words, tags, mtime = "", 0, [], 0.0
+                if full and os.path.isfile(full):
+                    try:
+                        mtime = os.path.getmtime(full)
+                        with open(full, encoding="utf-8", errors="ignore") as nf:
+                            raw = nf.read(16000)
+                        fm, body = parse_frontmatter(raw)
+                        excerpt = extract_excerpt(body)
+                        words = len(body.split())
+                        if isinstance(fm.get("tags"), list):
+                            tags = [str(t) for t in fm["tags"]]
+                    except OSError:
+                        pass
+                blob = (title + " " + excerpt).lower()
+                pillar = infer_pillar(blob, tags)
+                ndaa = infer_ndaa(blob, tags)
+                add_candidate(
+                    path=full,
+                    rel_path=rel,
+                    source_bucket="Curated Open Brain",
+                    title=title,
+                    excerpt=excerpt,
+                    fmt=fmt,
+                    pillar=pillar,
+                    ndaa=ndaa,
+                    section=infer_section(pillar, fmt),
+                    tags=tags,
+                    mtime=mtime,
+                    word_count=words,
+                    curated=True,
+                )
+        except (OSError, ValueError):
+            pass
+
+    # 2. Vault folders (scan all eligible Concepts_&_Themes notes instead of truncating at 60)
+    scan_targets = [
+        (os.path.join(vault_path, "01_Inbox/Quick_Captures"), "Quick Captures", 25, False),
+        (os.path.join(vault_path, "02_Creation/Podcast_Prep"), "Podcast Prep", 25, False),
+        (os.path.join(vault_path, "02_Creation/Concepts_&_Themes"), "Concepts & Themes", 600, False),
+        (os.path.join(vault_path, "02_Creation/Projects"), "Projects", 40, False),
+        (os.path.join(vault_path, "05_Knowledge_Base/Permanent Notes"), "Permanent Notes", 35, False),
+    ]
+
+    # Include optional extra directories from config or SUBSTACK_STUDIO_EXTRA_DIRS env var
+    resolved_drive = drive_root or os.environ.get("SUBSTACK_STUDIO_DRIVE") or ""
+    if not resolved_drive:
+        if os.path.isdir(os.path.join(HOME, "Drive", "A")):
+            resolved_drive = os.path.join(HOME, "Drive")
+        else:
+            resolved_drive = os.path.dirname(os.path.dirname(vault_path))
+    force_fuse_spokes = os.environ.get("SUBSTACK_STUDIO_SCAN_FUSE_SPOKES", "") == "1"
+    env_extra = [p.strip() for p in os.environ.get("SUBSTACK_STUDIO_EXTRA_DIRS", "").split(os.pathsep) if p.strip()]
+    all_extra = list(extra_dirs or []) + env_extra
+    if all_extra and (force_fuse_spokes or not _is_fuse_mount(resolved_drive or vault_path)):
+        for raw_dir in all_extra:
+            p = raw_dir if os.path.isabs(raw_dir) else os.path.join(resolved_drive or vault_path, raw_dir)
+            if os.path.isdir(p):
+                scan_targets.append((p, "Extra Sources", 12, bool(resolved_drive and p.startswith(resolved_drive))))
+
+    for root_dir, bucket, max_per_bucket, is_drive_spoke in scan_targets:
+        if not os.path.isdir(root_dir):
+            continue
+        files: list[tuple[float, str]] = []
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = [
+                d for d in dirnames
+                if not d.startswith(".") and not d.startswith("_") and d not in PRIVATE_DIRS
+            ]
+            for fn in filenames:
+                if not fn.endswith(".md"):
+                    continue
+                if fn.startswith("_") or fn in ("README.md", "AGENTS.md", "BRAIN_MAP.md") or "(conflict " in fn:
+                    continue
+                full = os.path.join(dirpath, fn)
+                try:
+                    st = os.stat(full)
+                    if st.st_size < 180:
+                        continue
+                    files.append((st.st_mtime, full))
+                except OSError:
+                    continue
+
+        files.sort(key=lambda x: x[0], reverse=True)
+        for mtime, full in files[:max_per_bucket]:
+            scanned += 1
+            try:
+                with open(full, encoding="utf-8", errors="ignore") as f:
+                    raw = f.read(16000)
+            except OSError:
+                continue
+            fm, body = parse_frontmatter(raw)
+            if str(fm.get("visibility") or "").strip().lower() == "restricted":
+                continue
+            note_type = str(fm.get("type") or "").strip().lower()
+            if note_type in SKIP_NOTE_TYPES:
+                continue
+            status = str(fm.get("status") or "").strip().lower()
+            sub_status = str(fm.get("substack_status") or "").strip().lower()
+            if status in ("published", "archived", "archive", "retired") or sub_status in ("published", "archived", "retired"):
+                continue
+            if bucket == "Concepts & Themes":
+                pub_flag = str(fm.get("publish") or "").strip().lower()
+                dests = fm.get("destinations")
+                if isinstance(dests, list) and "substack" not in [str(d).strip().lower() for d in dests]:
+                    continue
+                if pub_flag == "false" and not sub_status:
+                    continue
+            title = str(fm.get("title") or "").strip() or clean_filename_title(full)
+            if not title or title.lower().startswith("untitled"):
+                continue
+            excerpt = str(fm.get("summary") or fm.get("subtitle") or "").strip() or extract_excerpt(body)
+            words = len(body.split())
+            if bucket == "Concepts & Themes" and words < 150 and sub_status not in ("ready", "draft", "outline"):
+                continue
+            tags = [str(t) for t in fm["tags"]] if isinstance(fm.get("tags"), list) else []
+            blob = (title + " " + excerpt + " " + body[:1200]).lower()
+            pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags)
+            ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags)
+            fmt = str(fm.get("content_type") or "").strip().lower() or infer_format(bucket, words, blob, tags)
+            section = str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt)
+            try:
+                if is_drive_spoke:
+                    rel_path = "drive:" + os.path.relpath(full, resolved_drive).replace(os.sep, "/")
+                else:
+                    rel_path = os.path.relpath(full, vault_path).replace(os.sep, "/")
+            except ValueError:
+                rel_path = full
+
+            add_candidate(
+                path=full,
+                rel_path=rel_path,
+                source_bucket=bucket,
+                title=title,
+                excerpt=excerpt,
+                fmt=fmt,
+                pillar=pillar,
+                ndaa=ndaa,
+                section=section,
+                tags=tags,
+                mtime=mtime,
+                word_count=words,
+                curated=False,
+                substack_status=sub_status,
+            )
+
+    suggestions.sort(key=lambda s: s["score"], reverse=True)
+    buckets = sorted({s["sourceBucket"] for s in suggestions})
+    return {
+        "available": True,
+        "scanned": scanned,
+        "underservedPillars": sorted(underserved_pillars),
+        "underservedFormats": sorted(underserved_formats),
+        "sources": buckets,
+        "suggestions": suggestions[:limit],
+    }
