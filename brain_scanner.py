@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vault / Open Brain scanner for Substack Studio.
+"""Vault / Open Brain scanner for bnleez Press™.
 
 Scans a Markdown knowledge vault (e.g. Obsidian / Write) plus optional extra
 folders and curated topic seeds to surface untapped publishing ideas (article,
@@ -23,8 +23,16 @@ from typing import Any
 HOME = os.path.expanduser("~")
 
 
+def _env_any(*names: str, default: str = "") -> str:
+    for name in names:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    return default
+
+
 def _discover_default_vault() -> str:
-    env_v = os.environ.get("SUBSTACK_STUDIO_VAULT", "").strip()
+    env_v = _env_any("BNLEEZ_PRESS_VAULT", "SUBSTACK_STUDIO_VAULT")
     if env_v:
         return env_v
     for cand in (
@@ -53,7 +61,7 @@ def resolve_drive_root(vault_path: str) -> str:
 
     Never falls back to filesystem root (/), /home, or the user's home directory.
     """
-    env_drive = os.environ.get("SUBSTACK_STUDIO_DRIVE", "").strip()
+    env_drive = _env_any("BNLEEZ_PRESS_DRIVE", "SUBSTACK_STUDIO_DRIVE")
     if env_drive and os.path.isdir(env_drive):
         return os.path.realpath(env_drive)
     home_drive = os.path.join(HOME, "Drive")
@@ -70,7 +78,7 @@ def resolve_drive_root(vault_path: str) -> str:
 
 DEFAULT_VAULT = _discover_default_vault()
 DEFAULT_DRIVE = resolve_drive_root(DEFAULT_VAULT)
-DEFAULT_TOPICS = os.environ.get("SUBSTACK_STUDIO_TOPICS", "").strip()
+DEFAULT_TOPICS = _env_any("BNLEEZ_PRESS_TOPICS", "SUBSTACK_STUDIO_TOPICS")
 
 SKIP_NOTE_TYPES = {"moc", "index", "context", "runbook"}
 
@@ -525,10 +533,11 @@ def scan_open_brain(
         (os.path.join(vault_path, "05_Knowledge_Base/Permanent Notes"), "Permanent Notes", 35, False),
     ]
 
-    # Include optional extra directories from config or SUBSTACK_STUDIO_EXTRA_DIRS env var
+    # Include optional extra directories from config or BNLEEZ_PRESS_EXTRA_DIRS env var
     resolved_drive = drive_root if drive_root is not None else resolve_drive_root(vault_path)
-    force_fuse_spokes = os.environ.get("SUBSTACK_STUDIO_SCAN_FUSE_SPOKES", "") == "1"
-    env_extra = [p.strip() for p in os.environ.get("SUBSTACK_STUDIO_EXTRA_DIRS", "").split(os.pathsep) if p.strip()]
+    force_fuse_spokes = _env_any("BNLEEZ_PRESS_SCAN_FUSE_SPOKES", "SUBSTACK_STUDIO_SCAN_FUSE_SPOKES") == "1"
+    raw_extra = _env_any("BNLEEZ_PRESS_EXTRA_DIRS", "SUBSTACK_STUDIO_EXTRA_DIRS")
+    env_extra = [p.strip() for p in raw_extra.split(os.pathsep) if p.strip()]
     all_extra = list(extra_dirs or []) + env_extra
     if all_extra and (force_fuse_spokes or not _is_fuse_mount(resolved_drive or vault_path)):
         for raw_dir in all_extra:

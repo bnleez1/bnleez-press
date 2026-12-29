@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Substack Studio local server (127.0.0.1:47821).
+"""bnleez Press™ local server (127.0.0.1:47821).
 
 Complete Idea -> Outline -> Drafting -> Ready -> Scheduled -> Published
-publication manager for Substack backed by a local Markdown knowledge vault.
+local-first publication manager for Substack backed by a Markdown knowledge vault.
 """
 
 from __future__ import annotations
@@ -49,9 +49,9 @@ from gemini_filter import (
     test_gemini_connection,
 )
 
-PORT = int(os.environ.get("SUBSTACK_STUDIO_PORT", "47821"))
+PORT = int(os.environ.get("BNLEEZ_PRESS_PORT") or os.environ.get("SUBSTACK_STUDIO_PORT") or "47821")
 HOST = "127.0.0.1"
-VAULT = os.path.realpath(os.environ.get("SUBSTACK_STUDIO_VAULT", DEFAULT_VAULT))
+VAULT = os.path.realpath(os.environ.get("BNLEEZ_PRESS_VAULT") or os.environ.get("SUBSTACK_STUDIO_VAULT") or DEFAULT_VAULT)
 DRIVE_ROOT = resolve_drive_root(VAULT)
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 PUB_DIR = os.path.join(VAULT, "99_System", "Publishing")
@@ -82,7 +82,11 @@ NDAA_STAGES = ["Notice", "Decide", "Assess", "Adapt"]
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": 1,
-    "publicationUrl": os.environ.get("SUBSTACK_STUDIO_PUBLICATION_URL", "https://example.substack.com").strip().rstrip("/"),
+    "publicationUrl": (
+        os.environ.get("BNLEEZ_PRESS_PUBLICATION_URL")
+        or os.environ.get("SUBSTACK_STUDIO_PUBLICATION_URL")
+        or "https://example.substack.com"
+    ).strip().rstrip("/"),
     "pillars": [
         {
             "id": "core-essays",
@@ -1078,9 +1082,9 @@ def _append_change_log(orig_rel: str, dest_rel: str, rationale: str) -> None:
     if not os.path.isfile(CHANGE_LOG_FILE):
         return
     today = datetime.date.today().isoformat()
-    safe_reason = rationale.replace("|", "/").strip() or "Retired Substack draft via Substack Studio"
+    safe_reason = rationale.replace("|", "/").strip() or "Retired Substack draft via bnleez Press"
     block = (
-        f"\n### Substack Studio Archive ({today})\n\n"
+        f"\n### bnleez Press Archive ({today})\n\n"
         "| Original Path | New Path | Rationale |\n"
         "| :--- | :--- | :--- |\n"
         f"| `{orig_rel}` | `{dest_rel}` | {safe_reason} |\n"
@@ -1123,7 +1127,7 @@ def _archive_item_files(item: dict[str, Any], reason: str = "") -> tuple[bool, s
 
     shutil.move(src_abs, dest)
     dest_rel = _to_portable_path(dest)
-    rationale = reason.strip() or f'Retired Substack draft "{item.get("title") or stem}" via Substack Studio'
+    rationale = reason.strip() or f'Retired Substack draft "{item.get("title") or stem}" via bnleez Press'
     _append_change_log(rel, dest_rel, rationale)
     if item.get("sourcePath"):
         _sync_upstream_source(item["sourcePath"], "archived", "")
@@ -2100,7 +2104,7 @@ _GRAPHICAL_ENV_KEYS = (
 
 def _resolve_write_app(env: dict[str, str]) -> str | None:
     """Locate the Write app (omawrite) binary."""
-    override = (env.get("SUBSTACK_STUDIO_EDITOR") or "").strip()
+    override = (env.get("BNLEEZ_PRESS_EDITOR") or env.get("SUBSTACK_STUDIO_EDITOR") or "").strip()
     if override:
         found = shutil.which(override, path=env.get("PATH")) or (
             override if os.path.isfile(override) and os.access(override, os.X_OK) else None
@@ -2119,7 +2123,7 @@ def _resolve_write_app(env: dict[str, str]) -> str | None:
 def _graphical_env() -> dict[str, str]:
     """Build an environment with active graphical display vars for xdg-open.
 
-    substack-studio.service may start at default.target before the Wayland
+    bnleez-press.service may start at default.target before the Wayland
     compositor exports WAYLAND_DISPLAY / DISPLAY into systemd --user.
     """
     env = dict(os.environ)
@@ -2154,7 +2158,7 @@ def _graphical_env() -> dict[str, str]:
 
 def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), StudioHandler)
-    print(f"Substack Studio listening on http://{HOST}:{PORT}", flush=True)
+    print(f"bnleez Press listening on http://{HOST}:{PORT}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stdlib security, privacy, and core behavior tests for Substack Studio."""
+"""Stdlib security, privacy, and core behavior tests for bnleez Press™."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ class TestDriveRootAndPrivacyFirewall(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             standard_vault = os.path.join(tmp, "alice", "Write")
             os.makedirs(standard_vault)
-            with mock.patch.dict(os.environ, {"SUBSTACK_STUDIO_DRIVE": ""}, clear=False):
+            with mock.patch.dict(os.environ, {"BNLEEZ_PRESS_DRIVE": "", "SUBSTACK_STUDIO_DRIVE": ""}, clear=False):
                 with mock.patch.object(os.path, "isdir", side_effect=lambda p: p == standard_vault):
                     self.assertEqual(brain_scanner.resolve_drive_root(standard_vault), "")
 
@@ -37,7 +37,7 @@ class TestDriveRootAndPrivacyFirewall(unittest.TestCase):
             drive_root = os.path.join(tmp, "MyCloudDrive")
             vault = os.path.join(drive_root, "W", "Write")
             os.makedirs(vault)
-            with mock.patch.dict(os.environ, {"SUBSTACK_STUDIO_DRIVE": ""}, clear=False):
+            with mock.patch.dict(os.environ, {"BNLEEZ_PRESS_DRIVE": "", "SUBSTACK_STUDIO_DRIVE": ""}, clear=False):
                 resolved = brain_scanner.resolve_drive_root(vault)
                 self.assertEqual(resolved, os.path.realpath(drive_root))
 
@@ -126,7 +126,7 @@ class TestYamlFrontmatterHardening(unittest.TestCase):
 
 class TestHttpServerSecurity(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmpdir = tempfile.mkdtemp(prefix="substack-studio-test-")
+        self.tmpdir = tempfile.mkdtemp(prefix="bnleez-press-test-")
         self.vault = os.path.realpath(os.path.join(self.tmpdir, "vault"))
         self.outside = os.path.realpath(os.path.join(self.tmpdir, "outside"))
         os.makedirs(os.path.join(self.vault, "03_Outputs", "Substack"))

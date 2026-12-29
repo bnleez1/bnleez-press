@@ -1,10 +1,10 @@
-# Substack Studio — User Manual
+# bnleez Press™ — User Manual
 
 > A local-first publication manager, editorial calendar, Markdown vault bridge, and Gemini Pro filter engine for Substack — built with Python's standard library and vanilla HTML/CSS/JS (zero external dependencies).
 >
-> **Disclaimer:** Substack Studio is an **independent, unofficial open-source project** and is **not** affiliated with, endorsed by, or sponsored by Substack Inc. "Substack" is a trademark of Substack Inc.
+> **Affiliation & Trademark Notice:** **bnleez Press™** is an **independent, unofficial open-source project** by Benjamin L. Stewart and is **not** affiliated with, endorsed by, or sponsored by Substack Inc. "Substack" is a trademark of Substack Inc. See [TRADEMARK.md](TRADEMARK.md) for brand guidelines.
 
-![Substack Studio — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/substack-studio.png)
+![bnleez Press — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/bnleez-press.png)
 
 ---
 
@@ -32,12 +32,12 @@
 
 ## 1. Overview & Design Philosophy
 
-Substack Studio bridges a local Markdown knowledge vault (such as Obsidian or Write) with a live Substack publication:
+bnleez Press bridges a local Markdown knowledge vault (such as Obsidian or Write) with a live Substack publication:
 
 - **Local-First & Zero Dependencies:** Runs on `127.0.0.1:47821` using Python 3.10+ standard library only—no database server, no Node build step, no `pip install`.
 - **Sovereign Markdown Source of Truth:** Drafts remain plain-text `.md` files with YAML frontmatter in your vault. Portable vault-relative paths keep state synchronized cleanly across multiple machines.
-- **Read-Only Toward Substack:** Substack Studio never publishes, edits, or posts to Substack on your behalf. It reads your public publication feed (and optionally your live drafts via a local session cookie) and opens Substack's web editor in your default browser when you're ready to compose or ship.
-- **Zero-Deletion Safety:** Substack Studio **never deletes** any Markdown note in your vault. Retiring a draft marks `status: archived`, moves it non-destructively to `04_Archive/Retired_Substack_Drafts/`, and appends an audit entry to `00_Context/change-log.md`.
+- **Read-Only Toward Substack:** bnleez Press never publishes, edits, or posts to Substack on your behalf. It reads your public publication feed (and optionally your live drafts via a local session cookie) and opens Substack's web editor in your default browser when you're ready to compose or ship.
+- **Zero-Deletion Safety:** bnleez Press **never deletes** any Markdown note in your vault. Retiring a draft marks `status: archived`, moves it non-destructively to `04_Archive/Retired_Substack_Drafts/`, and appends an audit entry to `00_Context/change-log.md`.
 
 ---
 
@@ -46,11 +46,11 @@ Substack Studio bridges a local Markdown knowledge vault (such as Obsidian or Wr
 ### Quick Start
 
 ```bash
-git clone https://github.com/bnleez1/substack-studio.git
-cd substack-studio
+git clone https://github.com/bnleez1/bnleez-press.git
+cd bnleez-press
 
-export SUBSTACK_STUDIO_VAULT="/path/to/your/vault"
-export SUBSTACK_STUDIO_PUBLICATION_URL="https://yourpublication.substack.com"
+export BNLEEZ_PRESS_VAULT="/path/to/your/vault"
+export BNLEEZ_PRESS_PUBLICATION_URL="https://yourpublication.substack.com"
 python3 server.py
 ```
 
@@ -58,22 +58,22 @@ Open **`http://127.0.0.1:47821`** in any modern browser.
 
 ### Optional: Running as a Linux `systemd --user` Service
 
-Create `~/.config/systemd/user/substack-studio.service`:
+Create `~/.config/systemd/user/bnleez-press.service`:
 
 ```ini
 [Unit]
-Description=Substack Studio local publication manager server
+Description=bnleez Press local publication manager server
 After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Work/substack-studio
-ExecStart=/usr/bin/python3 -u %h/Work/substack-studio/server.py
+WorkingDirectory=%h/Work/bnleez-press
+ExecStart=/usr/bin/python3 -u %h/Work/bnleez-press/server.py
 Restart=on-failure
 RestartSec=3
-Environment=SUBSTACK_STUDIO_PORT=47821
-Environment="SUBSTACK_STUDIO_VAULT=%h/Write"
-Environment="SUBSTACK_STUDIO_PUBLICATION_URL=https://yourpublication.substack.com"
+Environment=BNLEEZ_PRESS_PORT=47821
+Environment="BNLEEZ_PRESS_VAULT=%h/Write"
+Environment="BNLEEZ_PRESS_PUBLICATION_URL=https://yourpublication.substack.com"
 
 [Install]
 WantedBy=default.target
@@ -83,15 +83,15 @@ Enable and start the service:
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now substack-studio.service
-systemctl --user status substack-studio.service
+systemctl --user enable --now bnleez-press.service
+systemctl --user status bnleez-press.service
 ```
 
 ---
 
 ## 3. Vault Folder Structure & Content Lifecycle
 
-Substack Studio expects (and automatically creates as needed) a clean folder progression inside your vault:
+bnleez Press expects (and automatically creates as needed) a clean folder progression inside your vault:
 
 ```text
 02_Creation/Concepts_&_Themes/Pages/   ──▶ Evergreen source notes (wiki / concept hub)
@@ -165,7 +165,7 @@ Each queue card provides:
 - **Anchor Pack Spin-Off Pills (`Note`, `Podcast`, `Video`, `Syndicated`):** Click any pill to toggle completion directly on the card.
 - **Target Publish Date (`mm/dd/yyyy`):** Local planning date that saves immediately to `publication-manager.json` and `target_date:` in YAML frontmatter, places the card on the 5-Week Calendar, and sorts the bucket chronologically. *(Note: This is a local planning date—it does not schedule posts on Substack.com.)*
 - **`Write ↗`:** Opens the Markdown draft in your configured editor (`omawrite` or `xdg-open`).
-- **`Copy ↗` (1-Click Handoff):** Copies clean draft body text (with YAML frontmatter stripped, or card title/subtitle/notes for card-only items) to your clipboard and opens Substack's native composer so you can paste and use Substack's own scheduler—keeping Substack Studio strictly read-only.
+- **`Copy ↗` (1-Click Handoff):** Copies clean draft body text (with YAML frontmatter stripped, or card title/subtitle/notes for card-only items) to your clipboard and opens Substack's native composer so you can paste and use Substack's own scheduler—keeping bnleez Press strictly read-only.
 - **`Substack ↗`:** Opens the linked Substack URL, or opens the Substack composer for that format if unlinked.
 - **Quick Stage Advance:**
   - In *Up Next*: **`Start →`** moves to `drafting`.
@@ -193,8 +193,8 @@ Continuously scans your Markdown vault (read-only) to surface untapped writing i
   - `02_Creation/Concepts_&_Themes/` (respecting `publish` and `destinations` frontmatter)
   - `02_Creation/Projects/`
   - `05_Knowledge_Base/Permanent Notes/`
-  - Optional extra folders configured via `extraScanDirs` in `publication-manager.json` or `SUBSTACK_STUDIO_EXTRA_DIRS`.
-  - Optional curated seeds JSON via `SUBSTACK_STUDIO_TOPICS`.
+  - Optional extra folders configured via `extraScanDirs` in `publication-manager.json` or `BNLEEZ_PRESS_EXTRA_DIRS`.
+  - Optional curated seeds JSON via `BNLEEZ_PRESS_TOPICS`.
 - **Smart Scoring:** Automatically ranks notes by recency, word count richness, readiness (`substack_status`), and editorial gap balancing—boosting ideas that fill your **underserved pillars and formats** (shown in the `NEEDS LOVE NEXT` banner).
 - **Card Actions:**
   - **`Create Draft .md`** — Copy-and-compiles the full source note into `03_Outputs/Substack/Queue/` with clean YAML frontmatter and a `source_notes: ["[[Source Note]]"]` backlink, preserving your original wiki note untouched.
@@ -252,11 +252,11 @@ Click any card in Calendar, Queue, Kanban, or the Published shelf to open the sl
 ## 6. Live Substack Sync & Auto-Reconciliation
 
 ### How Sync Works
-- **Public Posts (Cursor-Paginated):** Fetches up to **200** published articles, podcasts, videos, and live broadcasts via `/api/v1/posts?limit=40&cursor=...`, plus recent Substack Notes via `/api/v1/notes`. Cached locally at `~/.cache/substack-studio/substack-live.json` for 5 minutes (bypass cache anytime with **`↻ Sync`**).
+- **Public Posts (Cursor-Paginated):** Fetches up to **200** published articles, podcasts, videos, and live broadcasts via `/api/v1/posts?limit=40&cursor=...`, plus recent Substack Notes via `/api/v1/notes`. Cached locally at `~/.cache/bnleez-press/substack-live.json` for 5 minutes (bypass cache anytime with **`↻ Sync`**).
 - **Local Published Archive Supplement:** Also indexes metadata from `03_Outputs/Substack/Published/*.md` so matching works even offline or for older posts beyond the 200-post window.
 
 ### Multi-Signal Matching & Auto-Reconcile
-Whenever `/api/state` runs, Substack Studio compares every pipeline card against live Substack posts and your local `Published/` archive:
+Whenever `/api/state` runs, bnleez Press compares every pipeline card against live Substack posts and your local `Published/` archive:
 
 | Confidence | Match Signals | Studio Action |
 | :--- | :--- | :--- |
@@ -268,15 +268,15 @@ Whenever `/api/state` runs, Substack Studio compares every pipeline card against
 ### Optional: Mirroring Live Substack Drafts
 
 > [!WARNING]
-> **Security & Terms of Service Notice:** `connect.sid` is a **full-access session cookie** for your Substack account (anyone with it can publish posts, view subscribers, and change account settings). Treat `~/.config/substack-studio/substack-cookie` like a password—never share, commit, or sync it to cloud storage. Additionally, using personal session cookies against Substack's undocumented endpoints may conflict with Substack's Terms of Use. This feature is **completely optional**; public post sync works without any cookie.
+> **Security & Terms of Service Notice:** `connect.sid` is a **full-access session cookie** for your Substack account (anyone with it can publish posts, view subscribers, and change account settings). Treat `~/.config/bnleez-press/substack-cookie` like a password—never share, commit, or sync it to cloud storage. Additionally, using personal session cookies against Substack's undocumented endpoints may conflict with Substack's Terms of Use. This feature is **completely optional**; public post sync works without any cookie.
 
 To display your live Substack.com drafts in a quick-access strip above Studio:
 1. Open your Substack publication in your browser → DevTools → Application → Cookies → copy the value of `connect.sid`.
 2. Save it locally with strict `0600` permissions (never stored in your vault):
    ```bash
-   (umask 077; mkdir -p ~/.config/substack-studio && read -rs c && printf '%s\n' "$c" > ~/.config/substack-studio/substack-cookie)
+   (umask 077; mkdir -p ~/.config/bnleez-press && read -rs c && printf '%s\n' "$c" > ~/.config/bnleez-press/substack-cookie)
    ```
-3. Click **`↻ Sync`** in Substack Studio.
+3. Click **`↻ Sync`** in bnleez Press.
 
 ---
 
@@ -300,11 +300,11 @@ Every main tab (**Studio**, **Open Brain Ideas**, and **Published & Analytics**)
 - Click `✕` on any preset pill to remove it.
 
 ### Authentication Backends (`Pillars & Sections → ✦ Gemini Pro`)
-Substack Studio supports three backends (in `Auto` mode, tried in this order):
+bnleez Press supports three backends (in `Auto` mode, tried in this order):
 
 1. **Google AI Studio Gemini API Key (Fastest, ~1–2s):**
    - Generate a key at [aistudio.google.com](https://aistudio.google.com).
-   - Paste it into **Pillars & Sections → ✦ Gemini Pro Search & Filter Integration → Save Gemini Settings** (stored locally at `~/.config/substack-studio/gemini-key` with `0600` permissions—never synced), or export `GEMINI_API_KEY`.
+   - Paste it into **Pillars & Sections → ✦ Gemini Pro Search & Filter Integration → Save Gemini Settings** (stored locally at `~/.config/bnleez-press/gemini-key` with `0600` permissions—never synced), or export `GEMINI_API_KEY`.
 2. **Antigravity CLI (`agy`) — Zero API Key Needed:**
    - Automatically detected if `agy` is installed and signed in with your Google / Gemini Pro account. Runs in non-interactive JSON print mode without modifying files.
 3. **Gemini CLI (`gemini`):**
@@ -317,7 +317,7 @@ Click **`Test Connection`** in **Pillars & Sections** anytime to verify latency 
 ## 8. YAML Frontmatter & Two-Way Vault Sync
 
 ### Drafts in `03_Outputs/Substack/`
-When Substack Studio creates or updates a draft, it reads and writes clean YAML frontmatter while keeping the Markdown body intact:
+When bnleez Press creates or updates a draft, it reads and writes clean YAML frontmatter while keeping the Markdown body intact:
 
 ```yaml
 ---
@@ -362,16 +362,16 @@ If a draft links to an upstream source note via `source_notes: ["[[Note Name]]"]
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SUBSTACK_STUDIO_PORT` | `47821` | Local HTTP port (always bound to `127.0.0.1`). |
-| `SUBSTACK_STUDIO_VAULT` | Auto-discovered (`~/Write`, `~/Drive/W/Write`, or mounted `Google Drive/W/Write`) | Path to your Markdown vault root. |
-| `SUBSTACK_STUDIO_DRIVE` | Parent drive directory | Optional external root for resolving `drive:` portable paths. |
-| `SUBSTACK_STUDIO_PUBLICATION_URL` | `publication-manager.json` (`https://example.substack.com`) | Your Substack base URL. |
-| `SUBSTACK_STUDIO_EXTRA_DIRS` | *(empty)* | Optional colon-separated extra directories to scan for ideas. |
-| `SUBSTACK_STUDIO_TOPICS` | *(empty)* | Optional path to a JSON file of curated seed topics. |
-| `SUBSTACK_STUDIO_COOKIE` | `~/.config/substack-studio/substack-cookie` | Optional `0600` file holding Substack `connect.sid`. |
-| `SUBSTACK_STUDIO_EDITOR` | `omawrite`, else `xdg-open` | Preferred local Markdown editor binary. |
-| `SUBSTACK_STUDIO_SCAN_FUSE_SPOKES` | `0` | Set to `1` to force scanning extra directories even on FUSE mounts. |
-| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | `~/.config/substack-studio/gemini-key` | Optional Gemini API key (overrides local key file). |
+| `BNLEEZ_PRESS_PORT` | `47821` | Local HTTP port (always bound to `127.0.0.1`). |
+| `BNLEEZ_PRESS_VAULT` | Auto-discovered (`~/Write`, `~/Drive/W/Write`, or mounted `Google Drive/W/Write`) | Path to your Markdown vault root. |
+| `BNLEEZ_PRESS_DRIVE` | Parent drive directory | Optional external root for resolving `drive:` portable paths. |
+| `BNLEEZ_PRESS_PUBLICATION_URL` | `publication-manager.json` (`https://example.substack.com`) | Your Substack base URL. |
+| `BNLEEZ_PRESS_EXTRA_DIRS` | *(empty)* | Optional colon-separated extra directories to scan for ideas. |
+| `BNLEEZ_PRESS_TOPICS` | *(empty)* | Optional path to a JSON file of curated seed topics. |
+| `BNLEEZ_PRESS_COOKIE` | `~/.config/bnleez-press/substack-cookie` | Optional `0600` file holding Substack `connect.sid`. |
+| `BNLEEZ_PRESS_EDITOR` | `omawrite`, else `xdg-open` | Preferred local Markdown editor binary. |
+| `BNLEEZ_PRESS_SCAN_FUSE_SPOKES` | `0` | Set to `1` to force scanning extra directories even on FUSE mounts. |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | `~/.config/bnleez-press/gemini-key` | Optional Gemini API key (overrides local key file). |
 
 ### Local vs. Synced Files
 
@@ -379,9 +379,9 @@ If a draft links to an upstream source note via `source_notes: ["[[Note Name]]"]
 | :--- | :---: | :--- |
 | `<VAULT>/99_System/Publishing/publication-manager.json` | Yes (with vault) | Pipeline cards, pillars, sections, `publishedMeta`, `geminiSettings` (mode/model only), `filterPresets`, `archivedItems`, plus optional `lensLabel`, `lenses`, and `seriesRoutes` (tag → `Queue/<Folder>` mapping). |
 | `<VAULT>/99_System/Publishing/syndication.json` | Yes (with vault) | LinkedIn and X share dates. |
-| `~/.config/substack-studio/gemini-key` (`0600`) | **No (local only)** | Optional Gemini API key. |
-| `~/.config/substack-studio/substack-cookie` (`0600`) | **No (local only)** | Optional Substack `connect.sid` cookie. |
-| `~/.cache/substack-studio/substack-live.json` (`0600`) | **No (local cache)** | 5-minute cache of public Substack posts & notes. |
+| `~/.config/bnleez-press/gemini-key` (`0600`) | **No (local only)** | Optional Gemini API key. |
+| `~/.config/bnleez-press/substack-cookie` (`0600`) | **No (local only)** | Optional Substack `connect.sid` cookie. |
+| `~/.cache/bnleez-press/substack-live.json` (`0600`) | **No (local cache)** | 5-minute cache of public Substack posts & notes. |
 
 ---
 
@@ -428,20 +428,20 @@ All endpoints are served exclusively on `http://127.0.0.1:47821` with `Cache-Con
 
 ### Privacy & Security Guarantees
 - **Loopback-Only Binding & CSRF / DNS-Rebinding Protection:** The HTTP server binds strictly to `127.0.0.1`, validates the `Host` header (`127.0.0.1` / `localhost` only), rejects cross-origin `Origin` / `Referer` / `Sec-Fetch-Site` POST requests, requires `Content-Type: application/json`, and sets `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a strict `Content-Security-Policy`.
-- **Hard Privacy Firewall (Symlink- & Traversal-Safe):** `brain_scanner.py`, `/api/note`, and `/api/open` resolve `os.path.realpath` before validating boundaries. They strictly block reading, scanning, or opening anything outside the vault (or explicitly configured `SUBSTACK_STUDIO_DRIVE`), hidden (`.`-prefixed) files/directories, notes with `visibility: restricted`, and sensitive directories (`Restricted`, `Personal_Records`, `People`, `Journal`, `Grades`, `Roster`, `Rosters`, `04_Archive`, `99_System`, `.obsidian`, `.trash`, `.git`). `/api/open` restricts local files strictly to `.md`, `.markdown`, and `.txt` notes.
+- **Hard Privacy Firewall (Symlink- & Traversal-Safe):** `brain_scanner.py`, `/api/note`, and `/api/open` resolve `os.path.realpath` before validating boundaries. They strictly block reading, scanning, or opening anything outside the vault (or explicitly configured `BNLEEZ_PRESS_DRIVE`), hidden (`.`-prefixed) files/directories, notes with `visibility: restricted`, and sensitive directories (`Restricted`, `Personal_Records`, `People`, `Journal`, `Grades`, `Roster`, `Rosters`, `04_Archive`, `99_System`, `.obsidian`, `.trash`, `.git`). `/api/open` restricts local files strictly to `.md`, `.markdown`, and `.txt` notes.
 - **Secret Isolation & HTTPS Enforcement:** Cookie and API key files enforce `0600` permissions (`read_api_key()` and `read_cookie_status()` refuse world/group-readable files with status `insecure`). Cookies are strictly refused over non-`https://` URLs. Gemini API keys are sent via the `x-goog-api-key` HTTP header, never in URL query strings.
 - **Minimal Gemini Context:** Only compact, non-restricted catalog metadata (titles, tags, pillars, word counts, short excerpts/notes ≤ 140 chars) is sent during filter tailoring—never full private note bodies. Note that unpublished draft titles and short working-note snippets *are* included when you run a Studio-tab Gemini query.
 
 ### Troubleshooting
 
 - **UI updates aren't showing after pulling a new commit:**
-  1. Restart the server so Python reloads backend modules: `systemctl --user restart substack-studio.service`.
+  1. Restart the server so Python reloads backend modules: `systemctl --user restart bnleez-press.service`.
   2. Hard-refresh your browser tab (`Ctrl+Shift+R`).
 - **`Published & Analytics` shows `0` right after waking from sleep:**
   - Wait for Wi-Fi/network to reconnect, then press `R` (or click **`↻ Sync`**) to refresh the Substack API cache.
 - **`Live Drafts Cookie: insecure` in Pillars & Sections:**
-  - Tighten permissions on your cookie file: `chmod 600 ~/.config/substack-studio/substack-cookie`.
+  - Tighten permissions on your cookie file: `chmod 600 ~/.config/bnleez-press/substack-cookie`.
 - **`Open Draft in Editor` doesn't launch your editor under `systemd --user`:**
-  - Set `SUBSTACK_STUDIO_EDITOR` (e.g., `obsidian`, `omawrite`, `code`, or `xdg-open`) in your systemd unit, or ensure `WAYLAND_DISPLAY` / `DISPLAY` is exported to `systemd --user`.
+  - Set `BNLEEZ_PRESS_EDITOR` (e.g., `obsidian`, `omawrite`, `code`, or `xdg-open`) in your systemd unit, or ensure `WAYLAND_DISPLAY` / `DISPLAY` is exported to `systemd --user`.
 - **Gemini Pro says "Not Configured":**
   - Open **Pillars & Sections → ✦ Gemini Pro Search & Filter Integration** and either paste a Google AI Studio API key (fastest) or ensure `agy` (Antigravity CLI) is signed in on your `PATH`, then click **`Test Connection`**.

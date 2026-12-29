@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Gemini Pro search & filter tailoring integration for Substack Studio.
+"""Gemini Pro search & filter tailoring integration for bnleez Press™.
 
 Supports three authentication paths (zero external Python dependencies):
-1. Google AI Studio Gemini API key (~/.config/substack-studio/gemini-key, 0600 perms,
+1. Google AI Studio Gemini API key (~/.config/bnleez-press/gemini-key, 0600 perms,
    or GEMINI_API_KEY / GOOGLE_API_KEY env var) — fastest direct HTTPS calls.
 2. Antigravity CLI (`agy`) authenticated with your Google / Gemini Pro subscription —
    zero separate API key required (replaces retired individual Gemini CLI OAuth).
@@ -27,8 +27,9 @@ import urllib.request
 from typing import Any
 
 HOME = os.path.expanduser("~")
-KEY_DIR = os.path.join(HOME, ".config", "substack-studio")
+KEY_DIR = os.path.join(HOME, ".config", "bnleez-press")
 KEY_FILE = os.path.join(KEY_DIR, "gemini-key")
+_LEGACY_KEY_FILE = os.path.join(HOME, ".config", "substack-studio", "gemini-key")
 
 DEFAULT_MODEL = "gemini-2.5-pro"
 SUPPORTED_MODELS: list[dict[str, str]] = [
@@ -91,23 +92,24 @@ def read_api_key() -> tuple[str | None, str, str]:
         if val and len(val) >= 16:
             return val, "ok", f"env:{env_name}"
 
+    active_key_file = KEY_FILE if os.path.exists(KEY_FILE) or not os.path.exists(_LEGACY_KEY_FILE) else _LEGACY_KEY_FILE
     try:
-        st = os.stat(KEY_FILE)
+        st = os.stat(active_key_file)
     except OSError:
         return None, "unconfigured", ""
 
     if st.st_mode & 0o077:
-        return None, "insecure", KEY_FILE
+        return None, "insecure", active_key_file
 
     try:
-        with open(KEY_FILE, encoding="utf-8") as f:
+        with open(active_key_file, encoding="utf-8") as f:
             raw = f.read(4096).strip()
     except OSError:
         return None, "unconfigured", ""
 
     if not raw or not re.fullmatch(r"[A-Za-z0-9._-]{16,256}", raw):
-        return None, "invalid", KEY_FILE
-    return raw, "ok", KEY_FILE
+        return None, "invalid", active_key_file
+    return raw, "ok", active_key_file
 
 
 def save_api_key(raw_key: str) -> tuple[bool, str]:
@@ -137,13 +139,14 @@ def save_api_key(raw_key: str) -> tuple[bool, str]:
 
 
 def clear_api_key() -> bool:
-    try:
-        os.remove(KEY_FILE)
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return False
+    removed = False
+    for path in (KEY_FILE, _LEGACY_KEY_FILE):
+        try:
+            os.remove(path)
+            removed = True
+        except OSError:
+            pass
+    return removed
 
 
 def get_gemini_status(mode: str = "auto", model: str = DEFAULT_MODEL) -> dict[str, Any]:
@@ -244,7 +247,7 @@ def _call_gemini_api(
             headers={
                 "Content-Type": "application/json",
                 "x-goog-api-key": api_key,
-                "User-Agent": "substack-studio/1.0",
+                "User-Agent": "bnleez-press/1.0",
             },
         )
         try:
@@ -305,7 +308,7 @@ def _call_agy_cli(
     )
     env = dict(os.environ)
     env["PATH"] = _search_path()
-    workdir = os.path.join(HOME, ".cache", "substack-studio", "agy-tmp")
+    workdir = os.path.join(HOME, ".cache", "bnleez-press", "agy-tmp")
     os.makedirs(workdir, mode=0o700, exist_ok=True)
 
     cmd = [
@@ -555,7 +558,7 @@ def tailor_filters(
             })
 
     system_prompt = (
-        "You are the Gemini Pro editorial filter engine inside Substack Studio, a local "
+        "You are the Gemini Pro editorial filter engine inside bnleez Press, a local "
         "Substack publication and Markdown knowledge-base manager.\n"
         "Your job is to convert the user's natural-language request into:\n"
         "1. Exact structured filters using ONLY the allowed values provided.\n"

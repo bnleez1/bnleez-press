@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Live Substack reader for Substack Studio.
+"""Live Substack reader for bnleez Press™.
 
 Read-only: never posts or stores credentials. Uses public endpoints on the
 configured Substack publication URL for published articles/podcasts/videos/notes,
-and optionally reads ~/.config/substack-studio/substack-cookie (connect.sid,
+and optionally reads ~/.config/bnleez-press/substack-cookie (connect.sid,
 0600 perms) to include live Substack drafts without following redirects.
 """
 
@@ -21,12 +21,19 @@ import urllib.request
 from typing import Any
 
 HOME = os.path.expanduser("~")
-DEFAULT_SUBSTACK_BASE = os.environ.get("SUBSTACK_STUDIO_PUBLICATION_URL", "").strip().rstrip("/")
-COOKIE_PATH = os.environ.get(
-    "SUBSTACK_STUDIO_COOKIE",
-    os.path.join(HOME, ".config/substack-studio/substack-cookie"),
+DEFAULT_SUBSTACK_BASE = (
+    os.environ.get("BNLEEZ_PRESS_PUBLICATION_URL")
+    or os.environ.get("SUBSTACK_STUDIO_PUBLICATION_URL")
+    or ""
+).strip().rstrip("/")
+_PRIMARY_COOKIE_PATH = os.path.join(HOME, ".config", "bnleez-press", "substack-cookie")
+_LEGACY_COOKIE_PATH = os.path.join(HOME, ".config", "substack-studio", "substack-cookie")
+COOKIE_PATH = (
+    os.environ.get("BNLEEZ_PRESS_COOKIE")
+    or os.environ.get("SUBSTACK_STUDIO_COOKIE")
+    or (_PRIMARY_COOKIE_PATH if os.path.exists(_PRIMARY_COOKIE_PATH) or not os.path.exists(_LEGACY_COOKIE_PATH) else _LEGACY_COOKIE_PATH)
 )
-CACHE_DIR = os.path.join(HOME, ".cache/substack-studio")
+CACHE_DIR = os.path.join(HOME, ".cache", "bnleez-press")
 SYNC_CACHE = os.path.join(CACHE_DIR, "substack-live.json")
 
 
@@ -84,7 +91,7 @@ def _get_json(base_url: str, path: str, sid: str | None = None) -> tuple[str, An
     if not base_url.startswith("https://"):
         return "error", None
     opener = urllib.request.build_opener(_NoRedirect)
-    headers = {"Accept": "application/json", "User-Agent": "substack-studio/1.0"}
+    headers = {"Accept": "application/json", "User-Agent": "bnleez-press/1.0"}
     if sid:
         headers["Cookie"] = sid
     req = urllib.request.Request(base_url + path, headers=headers)

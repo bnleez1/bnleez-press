@@ -1,9 +1,10 @@
 (() => {
   let state = null;
   let activeView = "pipeline";
-  let pipeMode = localStorage.getItem("substackStudioPipeMode") || "calendar";
+  let pipeMode = localStorage.getItem("bnleezPressPipeMode") || localStorage.getItem("substackStudioPipeMode") || "calendar";
   if (!["calendar", "queue", "kanban"].includes(pipeMode)) pipeMode = "calendar";
-  let showPublishedInStudio = localStorage.getItem("substackStudioShowPublished") !== "0";
+  const savedShowPub = localStorage.getItem("bnleezPressShowPublished") ?? localStorage.getItem("substackStudioShowPublished");
+  let showPublishedInStudio = savedShowPub !== "0";
   let weekOffset = 0;
   let activeDrawerId = null;
   let draggedItemId = null;
@@ -353,7 +354,7 @@
     }
     if (scope === "pipeline" && f.published === "published") {
       showPublishedInStudio = true;
-      localStorage.setItem("substackStudioShowPublished", "1");
+      localStorage.setItem("bnleezPressShowPublished", "1");
     }
   }
 
@@ -1900,7 +1901,7 @@
         </div>
         <div class="muted" style="font-size:11.5px;display:flex;flex-direction:column;gap:4px;margin-top:4px;">
           <div><strong>Antigravity CLI (<code>agy</code>):</strong> ${gem.agyAvailable ? `<code>${esc(gem.agyPath)}</code> ✓ (uses your signed-in Google / Gemini Pro Antigravity account — no API key needed)` : `Not found on PATH`}</div>
-          <div><strong>API Key Status:</strong> <code>${esc(gem.apiKeyStatus || "unconfigured")}</code>${gem.apiKeySource ? ` (${esc(gem.apiKeySource)})` : ""} · <strong>Local File:</strong> <code>${esc(gem.keyFilePath || "~/.config/substack-studio/gemini-key")}</code></div>
+          <div><strong>API Key Status:</strong> <code>${esc(gem.apiKeyStatus || "unconfigured")}</code>${gem.apiKeySource ? ` (${esc(gem.apiKeySource)})` : ""} · <strong>Local File:</strong> <code>${esc(gem.keyFilePath || "~/.config/bnleez-press/gemini-key")}</code></div>
           <div><strong>Privacy:</strong> Only non-restricted note metadata (titles, pillars, tags, word counts, and short excerpts) is sent. Restricted folders and private notes are never included.</div>
         </div>
       `;
@@ -1966,8 +1967,8 @@
       <div><strong>Vault Tracker File:</strong> <code>${esc(state.vaultPath)}/99_System/Publishing/publication-manager.json</code> (atomic writes, sync-safe)</div>
       <div><strong>Syndication File:</strong> <code>${esc(state.vaultPath)}/99_System/Publishing/syndication.json</code></div>
       <div><strong>Optional Live Substack Drafts (Advanced — Security &amp; ToS Notice):</strong> <code>connect.sid</code> is a <strong>full-access session cookie</strong> for your Substack account (treat it like a password; never sync, share, or commit it). Automated use of session cookies or undocumented endpoints may conflict with Substack’s Terms of Use. If you still choose to mirror your own live drafts locally, copy <code>connect.sid</code> from DevTools → Application → Cookies on <code>${esc(pubHost)}</code> and run:<br/>
-      <code>(umask 077; mkdir -p ~/.config/substack-studio &amp;&amp; read -rs c &amp;&amp; printf '%s\\n' "$c" &gt; ~/.config/substack-studio/substack-cookie)</code></div>
-      <div class="muted" style="font-size:11.5px;margin-top:4px;"><strong>Disclaimer:</strong> Substack Studio is an independent, unofficial open-source tool and is not affiliated with, endorsed by, or sponsored by Substack Inc. “Substack” is a trademark of Substack Inc.</div>
+      <code>(umask 077; mkdir -p ~/.config/bnleez-press &amp;&amp; read -rs c &amp;&amp; printf '%s\\n' "$c" &gt; ~/.config/bnleez-press/substack-cookie)</code></div>
+      <div class="muted" style="font-size:11.5px;margin-top:4px;"><strong>Brand &amp; Affiliation Notice:</strong> <strong>bnleez Press™</strong> is an independent, unofficial open-source project by Benjamin L. Stewart and is not affiliated with, endorsed by, or sponsored by Substack Inc. “Substack” is a trademark of Substack Inc.</div>
     `;
   }
 
@@ -2187,13 +2188,13 @@
         "• Set status: archived in the note's YAML frontmatter\n" +
         "• Move the file to 04_Archive/Retired_Substack_Drafts/\n" +
         "• Log the move in 00_Context/change-log.md\n" +
-        "• Remove the card from Substack Studio\n\n" +
+        "• Remove the card from bnleez Press\n\n" +
         "No files are deleted."
       );
       if (!ok) return;
       try {
         const res = await apiPost("/api/items/archive", { id: itemId });
-        showToast(res.moved ? "Archived to 04_Archive/Retired_Substack_Drafts/" : "Retired from Substack Studio");
+        showToast(res.moved ? "Archived to 04_Archive/Retired_Substack_Drafts/" : "Retired from bnleez Press");
         closeDrawer();
         await refreshState(false);
       } catch {
@@ -2302,7 +2303,7 @@
     try {
       const host = new URL(state.publicationUrl || "").hostname.replace(/^www\./, "");
       if (host) {
-        document.title = `Substack Studio — ${host}`;
+        document.title = `bnleez Press — ${host}`;
         const subEl = $("#pubSubtitle");
         if (subEl) subEl.textContent = host;
       }
@@ -2333,7 +2334,7 @@
         showToast("Synced Open Brain & Substack");
       }
     } catch {
-      showToast("Error loading Substack Studio state");
+      showToast("Error loading bnleez Press state");
     } finally {
       btn.textContent = "↻ Sync";
     }
@@ -2351,14 +2352,14 @@
   $$(".mode-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       pipeMode = btn.dataset.pipeMode;
-      localStorage.setItem("substackStudioPipeMode", pipeMode);
+      localStorage.setItem("bnleezPressPipeMode", pipeMode);
       renderPipeline();
     });
   });
 
   $("#btnTogglePublished")?.addEventListener("click", () => {
     showPublishedInStudio = !showPublishedInStudio;
-    localStorage.setItem("substackStudioShowPublished", showPublishedInStudio ? "1" : "0");
+    localStorage.setItem("bnleezPressShowPublished", showPublishedInStudio ? "1" : "0");
     renderPipeline();
   });
 
