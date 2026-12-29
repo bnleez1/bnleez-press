@@ -252,6 +252,75 @@
     return `${state.publicationUrl}/publish/post?type=newsletter`;
   }
 
+  function stripYamlFrontmatter(raw) {
+    const text = String(raw || "");
+    return text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+  }
+
+  async function copyToClipboard(text) {
+    const payload = String(text || "");
+    if (!payload) return false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(payload);
+        return true;
+      }
+    } catch {
+      // fall through to execCommand fallback
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = payload;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handoffToSubstack(it, overrides = {}) {
+    if (!it) return;
+    const fmt = overrides.format || it.format || "article";
+    const targetUrl = validWebUrl(overrides.substackUrl ?? it.substackUrl) || substackComposeUrl(fmt);
+    let bodyText = "";
+    let fromVault = false;
+
+    if (it.vaultPath) {
+      try {
+        const res = await apiGet(`/api/note?path=${encodeURIComponent(it.vaultPath)}`);
+        bodyText = stripYamlFrontmatter(res.content || "");
+        if (bodyText) fromVault = true;
+      } catch {
+        bodyText = "";
+      }
+    }
+
+    if (!bodyText) {
+      const title = (overrides.title ?? it.title ?? "").trim();
+      const subtitle = (overrides.subtitle ?? it.subtitle ?? "").trim();
+      const notes = (overrides.notes ?? it.notes ?? "").trim();
+      bodyText = [title, subtitle, notes].filter(Boolean).join("\n\n");
+    }
+
+    const copied = bodyText ? await copyToClipboard(bodyText) : false;
+    openExternal(targetUrl);
+    if (copied) {
+      showToast(fromVault
+        ? "Copied draft (frontmatter stripped) — paste & schedule in Substack"
+        : "Copied text — paste & schedule in Substack");
+    } else {
+      showToast("Opened Substack composer (nothing copied to clipboard)");
+    }
+  }
+
   function shareUrl(platform, post) {
     const u = encodeURIComponent(post.url || "");
     if (platform === "linkedin") return `https://www.linkedin.com/sharing/share-offsite/?url=${u}`;
@@ -1051,6 +1120,7 @@
             <div style="display:flex;gap:4px;align-items:center;">
               ${it.matchedPublished ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published & link live Substack URL">Mark Published ✓</button>` : ""}
               ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
+              <button type="button" class="card-mini-btn" data-handoff-id="${esc(it.id)}" title="Copy clean text (frontmatter stripped) &amp; open Substack composer">Copy ↗</button>
               <button type="button" class="card-mini-btn" data-open-url="${esc(openUrl)}" title="Open on Substack">Substack ↗</button>
               ${nextBtn}
             </div>
@@ -1171,6 +1241,14 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         openExternal(btn.dataset.openUrl);
+      });
+    });
+
+    workspace.querySelectorAll("[data-handoff-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const it = (state.items || []).find((x) => x.id === btn.dataset.handoffId);
+        if (it) handoffToSubstack(it);
       });
     });
 
@@ -2007,6 +2085,9 @@
           ${it.matchedPublished && it.stage !== "published"
             ? `<button class="btn btn-primary btn-sm" id="btnDrMarkMatchedPublished" title="Live post found: ${esc(it.matchedPublished.url)}">Mark Published (Live Match) ✓</button>`
             : ""}
+          <button type="button" class="btn btn-sm" id="btnDrHandoffSubstack" title="Copy clean body text (frontmatter stripped) to clipboard and open Substack's native composer/scheduler">
+            Copy &amp; Open in Substack ↗
+          </button>
           <button class="btn btn-primary btn-sm" id="btnDrOpenSubstack">
             ${validWebUrl(it.substackUrl) ? `Open ${esc(it.format || "post")} in Substack ↗` : `Compose ${esc(it.format || "post")} on Substack ↗`}
           </button>
@@ -2122,6 +2203,15 @@
     $("#btnDrOpenSubstack").addEventListener("click", () => {
       const u = validWebUrl($("#drUrl").value) || substackComposeUrl($("#drFormat").value);
       openExternal(u);
+    });
+    $("#btnDrHandoffSubstack")?.addEventListener("click", () => {
+      handoffToSubstack(it, {
+        title: $("#drTitle").value,
+        subtitle: $("#drSubtitle").value,
+        notes: $("#drNotes").value,
+        format: $("#drFormat").value,
+        substackUrl: $("#drUrl").value,
+      });
     });
     $("#btnDrOpenVault")?.addEventListener("click", () => openExternal(it.vaultPath, { app: "write" }));
     $("#btnDrPreviewVault")?.addEventListener("click", () => openNotePreview(it.vaultPath, it.title));

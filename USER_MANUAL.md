@@ -165,6 +165,7 @@ Each queue card provides:
 - **Anchor Pack Spin-Off Pills (`Note`, `Podcast`, `Video`, `Syndicated`):** Click any pill to toggle completion directly on the card.
 - **Target Publish Date (`mm/dd/yyyy`):** Local planning date that saves immediately to `publication-manager.json` and `target_date:` in YAML frontmatter, places the card on the 5-Week Calendar, and sorts the bucket chronologically. *(Note: This is a local planning date—it does not schedule posts on Substack.com.)*
 - **`Write ↗`:** Opens the Markdown draft in your configured editor (`omawrite` or `xdg-open`).
+- **`Copy ↗` (1-Click Handoff):** Copies clean draft body text (with YAML frontmatter stripped, or card title/subtitle/notes for card-only items) to your clipboard and opens Substack's native composer so you can paste and use Substack's own scheduler—keeping Substack Studio strictly read-only.
 - **`Substack ↗`:** Opens the linked Substack URL, or opens the Substack composer for that format if unlinked.
 - **Quick Stage Advance:**
   - In *Up Next*: **`Start →`** moves to `drafting`.
@@ -239,6 +240,7 @@ Click any card in Calendar, Queue, Kanban, or the Published shelf to open the sl
   - **`Move to Active Desk →`** (shown for drafts inside `Queue/`—moves the file up to `03_Outputs/Substack/` and promotes `idea`/`outline` → `drafting`).
   - **`+ Compile Draft from Source`** / **`+ Create Vault Draft .md`** (for cards without a vault draft yet).
   - **`Open Source Seed ↗`** (when linked to an upstream vault note).
+  - **`Copy & Open in Substack ↗`** (1-click read-only handoff: strips YAML frontmatter, copies clean body text to your clipboard, and opens Substack's native composer/scheduler)
   - **`Compose / Open in Substack ↗`**
 - **Drawer Footer:**
   - **`Archive / Retire`** (for vault-backed drafts inside `03_Outputs/Substack/`, excluding `Published/`): Prompts for confirmation, sets `status: archived` in YAML frontmatter, moves the file to `04_Archive/Retired_Substack_Drafts/`, logs the move in `00_Context/change-log.md`, back-syncs `substack_status: archived` to any linked upstream note, and removes the card from active Studio tracking.
