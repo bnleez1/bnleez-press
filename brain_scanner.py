@@ -497,6 +497,10 @@ def scan_open_brain(
                         fm, body = parse_frontmatter(raw)
                         if str(fm.get("visibility") or "").strip().lower() == "restricted":
                             continue
+                        cur_st = str(fm.get("status") or "").strip().lower()
+                        cur_sub = str(fm.get("substack_status") or "").strip().lower()
+                        if cur_st in ("published", "archived", "archive", "retired", "completed", "done") or cur_sub in ("published", "archived", "retired", "completed", "done", "skipped", "not-for-substack"):
+                            continue
                         excerpt = extract_excerpt(body)
                         words = len(body.split())
                         if isinstance(fm.get("tags"), list):
@@ -584,7 +588,7 @@ def scan_open_brain(
                 continue
             status = str(fm.get("status") or "").strip().lower()
             sub_status = str(fm.get("substack_status") or "").strip().lower()
-            if status in ("published", "archived", "archive", "retired") or sub_status in ("published", "archived", "retired"):
+            if status in ("published", "archived", "archive", "retired", "completed", "done") or sub_status in ("published", "archived", "retired", "completed", "done", "skipped", "not-for-substack"):
                 continue
             if bucket == "Concepts & Themes":
                 pub_flag = str(fm.get("publish") or "").strip().lower()

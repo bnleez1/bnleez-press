@@ -313,6 +313,158 @@ class TestHttpServerSecurity(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertTrue(popen_mock.called)
 
+    def test_completed_off_substack_lifecycle(self) -> None:
+        pages_dir = os.path.join(self.vault, "02_Creation", "Concepts_&_Themes", "Pages")
+        queue_dir = os.path.join(self.vault, "03_Outputs", "Substack", "Queue", "Standalone")
+        os.makedirs(pages_dir, exist_ok=True)
+        os.makedirs(queue_dir, exist_ok=True)
+
+        source_path = os.path.join(pages_dir, "Student Field Guide.md")
+        with open(source_path, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                "title: Student Field Guide\n"
+                "type: concept\n"
+                "status: active\n"
+                "substack_status: outline\n"
+                "---\n\n"
+                + ("Detailed university setup guidance for students. " * 25)
+                + "\n"
+            )
+
+        draft_path = os.path.join(queue_dir, "Student Field Guide.md")
+        with open(draft_path, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                "title: Student Field Guide\n"
+                "type: output\n"
+                "status: outline\n"
+                "source_notes:\n"
+                '  - "[[Student Field Guide]]"\n'
+                "---\n\n"
+                "Welcome! This is a standalone guide meant to be shared directly.\n"
+            )
+
+        fake_live = {
+            "ok": True,
+            "cookieStatus": "unconfigured",
+            "draftsStatus": "unconfigured",
+            "drafts": [],
+            "published": [
+                {
+                    "title": "Student Field Guide",
+                    "subtitle": "",
+                    "date": "2026-12-20",
+                    "ts": 1797724800,
+                    "kind": "article",
+                    "url": "https://example.substack.com/p/student-field-guide",
+                    "sectionId": None,
+                }
+            ],
+            "totalPublished": 1,
+            "t": 1797724800,
+        }
+
+        hdrs = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+
+        # 1. Sync vault draft into manager state (without live match first)
+        with mock.patch.object(server, "fetch_substack", return_value={**fake_live, "published": [], "totalPublished": 0}):
+            st, _, raw = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload = json.loads(raw)
+        self.assertIn("completed", payload["stages"])
+        self.assertIn("Shared Directly", payload["completedDestinations"])
+        guide_item = next(i for i in payload["items"] if i["title"] == "Student Field Guide")
+        self.assertEqual(guide_item["stage"], "outline")
+
+        # 2. Mark item as Completed (Off-Substack) with destination
+        st, _, upd_raw = self._req(
+            "POST",
+            "/api/items/update",
+            body=json.dumps({
+                "id": guide_item["id"],
+                "stage": "completed",
+                "completedDestination": "Shared Directly",
+            }).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        updated_item = json.loads(upd_raw)["item"]
+        self.assertEqual(updated_item["stage"], "completed")
+        self.assertEqual(updated_item["completedDestination"], "Shared Directly")
+        self.assertRegex(updated_item["completedDate"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertTrue(updated_item.get("ignoreAutoPublish"))
+
+        # 3. Verify vault file stays in place and frontmatter is updated
+        self.assertTrue(os.path.isfile(draft_path))
+        with open(draft_path, encoding="utf-8") as f:
+            draft_fm, draft_body = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(draft_fm.get("status"), "completed")
+        self.assertEqual(draft_fm.get("substack_status"), "skipped")
+        self.assertEqual(draft_fm.get("completed_destination"), "Shared Directly")
+        self.assertRegex(str(draft_fm.get("completed_date") or ""), r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn("standalone guide", draft_body)
+
+        # 4. Verify upstream Pages/ source note gets substack_status: skipped while staying active
+        with open(source_path, encoding="utf-8") as f:
+            src_fm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(src_fm.get("status"), "active")
+        self.assertEqual(src_fm.get("substack_status"), "skipped")
+
+        # 5. Verify live Substack match never auto-promotes or attaches matchedPublished to completed item
+        with mock.patch.object(server, "fetch_substack", return_value=fake_live):
+            st, _, raw2 = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload2 = json.loads(raw2)
+        guide_after = next(i for i in payload2["items"] if i["id"] == guide_item["id"])
+        self.assertEqual(guide_after["stage"], "completed")
+        self.assertNotIn("matchedPublished", guide_after)
+        self.assertEqual(payload2["autoReconciled"], [])
+
+        # 6. Verify Open Brain scanner skips completed / skipped notes
+        brain = brain_scanner.scan_open_brain(vault_path=self.vault, topics_path="", drive_root="")
+        brain_titles = [s["title"] for s in brain["suggestions"]]
+        self.assertNotIn("Student Field Guide", brain_titles)
+
+        # 7. Reopen back to outline updates frontmatter and upstream source back from skipped
+        st, _, _ = self._req(
+            "POST",
+            "/api/items/update",
+            body=json.dumps({"id": guide_item["id"], "stage": "outline"}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        with open(draft_path, encoding="utf-8") as f:
+            draft_fm2, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(draft_fm2.get("status"), "outline")
+        self.assertEqual(draft_fm2.get("substack_status"), "outline")
+        with open(source_path, encoding="utf-8") as f:
+            src_fm2, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(src_fm2.get("substack_status"), "outline")
+
+    def test_sync_discovers_preexisting_completed_vault_note(self) -> None:
+        done_path = os.path.join(self.vault, "03_Outputs", "Substack", "finished-handout.md")
+        with open(done_path, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                "title: Finished Class Handout\n"
+                "status: completed\n"
+                "completed_date: 2026-12-28\n"
+                "completed_destination: Classroom\n"
+                "---\n\n"
+                "Handout content.\n"
+            )
+        cfg = server._load_manager()
+        changed = server._sync_vault_drafts_into_state(cfg)
+        self.assertTrue(changed)
+        found = next(i for i in cfg["items"] if i["title"] == "Finished Class Handout")
+        self.assertEqual(found["stage"], "completed")
+        self.assertEqual(found["completedDate"], "2026-12-28")
+        self.assertEqual(found["completedDestination"], "Classroom")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -500,7 +500,7 @@ def tailor_filters(
     sections = [str(s.get("name") or "") for s in (taxonomy.get("sections") or []) if s.get("name")]
     formats = [str(f) for f in (taxonomy.get("formats") or ["article", "note", "podcast", "video", "live"])]
     ndaa_stages = [str(n) for n in (taxonomy.get("ndaaStages") or ["Notice", "Decide", "Assess", "Adapt"])]
-    stages = [str(st) for st in (taxonomy.get("stages") or ["idea", "outline", "drafting", "ready", "scheduled", "published"])]
+    stages = [str(st) for st in (taxonomy.get("stages") or ["idea", "outline", "drafting", "ready", "scheduled", "published", "completed"])]
     sources = sorted({str(it.get("sourceBucket") or "") for it in items if it.get("sourceBucket")})
     queue_groups = sorted({str(it.get("queueGroup") or "") for it in items if it.get("queueGroup")})
 
@@ -526,6 +526,8 @@ def tailor_filters(
                 "wordCount": int(it.get("wordCount") or 0),
                 "targetDate": it.get("targetDate") or "",
                 "publishedDate": it.get("publishedDate") or "",
+                "completedDate": it.get("completedDate") or "",
+                "completedDestination": it.get("completedDestination") or "",
                 "hasVaultDraft": bool(it.get("vaultPath")),
                 "notes": str(it.get("notes") or "")[:140],
             })
@@ -592,6 +594,7 @@ def tailor_filters(
         "- Leave any unused filter as \"\" or null. Never invent values outside the allowed lists.\n"
         "- `scheduled` must be \"\", \"scheduled\" (has targetDate or stage=scheduled), or \"unscheduled\" (no targetDate and stage!=scheduled).\n"
         "- `published` must be \"\", \"published\", or \"unpublished\".\n"
+        "- `stage: \"completed\"` represents Markdown files marked done/completed off-Substack (not published to Substack), often with a `completedDestination` such as Shared Directly, Classroom, Website, or Internal Reference.\n"
         "- `unsharedOn` (published scope only) must be \"\", \"linkedin\", \"x\", or \"any\" (missing either LinkedIn or X).\n"
         "- Set `search` to \"\" when `useSemanticIds` is true so substring search doesn't accidentally hide semantic matches.\n"
         "- If the query is purely structural (e.g. 'all podcasts in Core Essays'), set `useSemanticIds` to false and `matchedIds` to [].\n"

@@ -76,9 +76,18 @@ CSP_POLICY = (
     "base-uri 'self'"
 )
 
-STAGES = ["idea", "outline", "drafting", "ready", "scheduled", "published"]
+STAGES = ["idea", "outline", "drafting", "ready", "scheduled", "published", "completed"]
+TERMINAL_STAGES = {"published", "completed"}
 FORMATS = ["article", "note", "podcast", "video", "live"]
 NDAA_STAGES = ["Notice", "Decide", "Assess", "Adapt"]
+COMPLETED_DESTINATIONS = [
+    "Shared Directly",
+    "Classroom",
+    "Website",
+    "Internal Reference",
+    "Book / Manuscript",
+    "Private Archive",
+]
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "version": 1,
@@ -544,6 +553,8 @@ def _status_to_stage(status: str) -> str:
     s = (status or "").strip().lower()
     if s in STAGES:
         return s
+    if s in ("done", "complete", "finished", "off-substack", "non-substack"):
+        return "completed"
     if s in ("draft", "in-progress", "wip", "recorded"):
         return "drafting"
     if s in ("seed", "backlog"):
@@ -716,6 +727,7 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
         "ready": "ready",
         "scheduled": "scheduled",
         "published": "published",
+        "completed": "skipped",
         "archived": "archived",
     }
     sub_status = status_map.get((stage or "").lower())
@@ -792,13 +804,22 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
 
     m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", raw, re.DOTALL)
     if not m:
+        st_raw = str(updates.get("stage", "drafting"))
+        title_clean = _clean_yaml_scalar(updates.get("title", "")).replace('"', "'")
         fm_lines = [
-            f'title: "{str(updates.get("title", "")).replace(chr(34), chr(39))}"',
+            f'title: "{title_clean}"',
             "type: output",
             "target: substack",
-            f'status: {updates.get("stage", "drafting")}',
+            f'status: {"draft" if st_raw == "drafting" else st_raw}',
             f'updated: {datetime.date.today().isoformat()}',
         ]
+        if st_raw == "completed":
+            fm_lines.append("substack_status: skipped")
+            if str(updates.get("completedDate") or "").strip():
+                fm_lines.append(f'completed_date: "{_clean_yaml_scalar(updates.get("completedDate"))[:10]}"')
+            if str(updates.get("completedDestination") or "").strip():
+                dest_clean = _clean_yaml_scalar(updates.get("completedDestination")).replace('"', '\\"')
+                fm_lines.append(f'completed_destination: "{dest_clean}"')
         new_raw = "---\n" + "\n".join(fm_lines) + "\n---\n\n" + raw
         _atomic_write_text(real_target, new_raw)
         return
@@ -827,6 +848,7 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
         "ready": "ready",
         "scheduled": "scheduled",
         "published": "published",
+        "completed": "completed",
         "archived": "archived",
     }
     if "title" in updates:
@@ -834,7 +856,13 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
     if "subtitle" in updates:
         set_kv("subtitle", str(updates["subtitle"]))
     if "stage" in updates:
-        set_kv("status", stage_map.get(str(updates["stage"]), "draft"))
+        st_val = str(updates["stage"])
+        mapped_status = stage_map.get(st_val, "draft")
+        set_kv("status", mapped_status)
+        if st_val == "completed":
+            set_kv("substack_status", "skipped")
+        elif any(re.match(r"^substack_status\s*:", ln) for ln in lines):
+            set_kv("substack_status", mapped_status)
     if "pillar" in updates:
         set_kv("pillar", str(updates["pillar"]))
     if "section" in updates:
@@ -852,6 +880,12 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
             set_kv("substack_draft_url", u_val)
     if "publishedDate" in updates and str(updates["publishedDate"] or "").strip():
         set_kv("published_date", str(updates["publishedDate"]).strip()[:10])
+    if "completedDate" in updates and str(updates["completedDate"] or "").strip():
+        set_kv("completed_date", str(updates["completedDate"]).strip()[:10])
+    if "completedDestination" in updates:
+        dest_val = str(updates["completedDestination"] or "").strip()
+        if dest_val or any(re.match(r"^completed_destination\s*:", ln) for ln in lines):
+            set_kv("completed_destination", dest_val)
     if "targetDate" in updates:
         set_kv("target_date", str(updates["targetDate"]))
     set_kv("updated", datetime.date.today().isoformat())
@@ -941,7 +975,9 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
     src_note_name = _clean_yaml_scalar(os.path.splitext(os.path.basename(src_abs))[0] if src_abs else "")
     notes_text = str(item.get("notes") or "").strip()
 
-    status_val = "outline" if stage in ("idea", "outline") else "draft"
+    status_val = "completed" if stage == "completed" else ("outline" if stage in ("idea", "outline") else "draft")
+    completed_date_val = _clean_yaml_scalar(item.get("completedDate") or "").replace('"', '\\"')
+    completed_dest_val = _clean_yaml_scalar(item.get("completedDestination") or "").replace('"', '\\"')
     format_val = "podcast" if fmt == "podcast" else "essay"
     tag_map = {
         "article": "substack-essay",
@@ -980,6 +1016,12 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
         f'substack_url: "{substack_url_val}"',
         "workflow: write-first",
     ]
+    if stage == "completed":
+        lines.append("substack_status: skipped")
+        if completed_date_val:
+            lines.append(f'completed_date: "{completed_date_val}"')
+        if completed_dest_val:
+            lines.append(f'completed_destination: "{completed_dest_val}"')
     if audience:
         lines.insert(15, f'audience: "{audience}"')
     if src_note_name:
@@ -1169,7 +1211,7 @@ def _normalize_and_dedupe_manager(cfg: dict[str, Any]) -> bool:
                 # Merge duplicate from another machine, preserving richer fields
                 existing = seen_by_vault[new_vp]
                 if int(it.get("updatedAt") or 0) > int(existing.get("updatedAt") or 0):
-                    for k in ("title", "subtitle", "stage", "format", "pillar", "section", "ndaa", "targetDate", "substackUrl", "notes", "wordCount", "updatedAt"):
+                    for k in ("title", "subtitle", "stage", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "wordCount", "updatedAt"):
                         if it.get(k):
                             existing[k] = it[k]
                 for dict_k in ("checklist", "spinoffs"):
@@ -1237,6 +1279,8 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
             draft_url = str(fm.get("substack_draft_url") or fm.get("substack_url") or "").strip()
             target_date = str(fm.get("target_date") or "").strip()
             pub_date = str(fm.get("published_date") or fm.get("substack_published_date") or "").strip()[:10]
+            comp_date = str(fm.get("completed_date") or "").strip()[:10]
+            comp_dest = str(fm.get("completed_destination") or fm.get("disposition") or "").strip()
             src_rel = _resolve_source_note_wikilink(fm)
             wc = len(body.split())
 
@@ -1254,6 +1298,8 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
                     "ndaa": ndaa,
                     "targetDate": target_date,
                     "publishedDate": pub_date,
+                    "completedDate": comp_date,
+                    "completedDestination": comp_dest,
                     "substackUrl": draft_url,
                     "vaultPath": rel,
                     "queueGroup": queue_group,
@@ -1283,6 +1329,12 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
                     changed = True
                 if pub_date and not existing.get("publishedDate"):
                     existing["publishedDate"] = pub_date
+                    changed = True
+                if comp_date and not existing.get("completedDate"):
+                    existing["completedDate"] = comp_date
+                    changed = True
+                if comp_dest and not existing.get("completedDestination"):
+                    existing["completedDestination"] = comp_dest
                     changed = True
                 if src_rel and not existing.get("sourcePath"):
                     existing["sourcePath"] = src_rel
@@ -1390,6 +1442,10 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
                     existing_paths.add(val)
                     existing_paths.add(_to_portable_path(val))
                     existing_paths.add(_resolve_portable_path(val))
+
+            if it.get("stage") == "completed":
+                response_items.append(dict(it))
+                continue
 
             matched = _match_live_published(it, match_candidates)
 
@@ -1521,6 +1577,7 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
         "vaultPath": VAULT,
         "stages": STAGES,
         "formats": FORMATS,
+        "completedDestinations": COMPLETED_DESTINATIONS,
         "lensLabel": str(cfg.get("lensLabel") or "Editorial Lens").strip() or "Editorial Lens",
         "ndaaStages": _configured_lenses(cfg),
         "pillars": cfg.get("pillars", []),
@@ -1684,16 +1741,22 @@ class StudioHandler(BaseHTTPRequestHandler):
             with _STATE_LOCK:
                 cfg = _load_manager()
                 fmt_val = body.get("format") if body.get("format") in FORMATS else "article"
+                stage_val = body.get("stage") if body.get("stage") in STAGES else "idea"
+                comp_date = str(body.get("completedDate") or "").strip()[:10]
+                if stage_val == "completed" and not comp_date:
+                    comp_date = datetime.date.today().isoformat()
                 item: dict[str, Any] = {
                     "id": item_id,
                     "title": title[:160],
                     "subtitle": str(body.get("subtitle") or "").strip()[:240],
-                    "stage": body.get("stage") if body.get("stage") in STAGES else "idea",
+                    "stage": stage_val,
                     "format": fmt_val,
                     "pillar": str(body.get("pillar") or "").strip() or _default_pillar_name(cfg),
                     "section": str(body.get("section") or "").strip() or _default_section_name(cfg, fmt_val),
                     "ndaa": str(body.get("ndaa") or ""),
                     "targetDate": str(body.get("targetDate") or "").strip(),
+                    "completedDate": comp_date,
+                    "completedDestination": str(body.get("completedDestination") or "").strip()[:120],
                     "substackUrl": str(body.get("substackUrl") or "").strip(),
                     "vaultPath": _to_portable_path(str(body.get("vaultPath") or "").strip()),
                     "sourcePath": _to_portable_path(str(body.get("sourcePath") or "").strip()),
@@ -1704,6 +1767,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "createdAt": datetime.date.today().isoformat(),
                     "updatedAt": int(time.time()),
                 }
+                if stage_val == "completed":
+                    item["ignoreAutoPublish"] = True
                 if create_md and not item["vaultPath"]:
                     if item["stage"] == "idea":
                         item["stage"] = "outline"
@@ -1733,9 +1798,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "Item not found"}, 404)
                     return
                 prev_stage = str(found.get("stage") or "")
-                for key in ("title", "subtitle", "stage", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "substackUrl", "notes", "checklist", "spinoffs"):
+                for key in ("title", "subtitle", "stage", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "checklist", "spinoffs"):
                     if key in body:
-                        found[key] = body[key]
+                        if key == "stage" and body[key] not in STAGES:
+                            continue
+                        if key == "completedDestination":
+                            found[key] = str(body[key] or "").strip()[:120]
+                        elif key == "completedDate":
+                            found[key] = str(body[key] or "").strip()[:10]
+                        else:
+                            found[key] = body[key]
                 new_stage = str(found.get("stage") or "")
                 if prev_stage == "published" and new_stage != "published":
                     found["ignoreAutoPublish"] = True
@@ -1743,6 +1815,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                     found.pop("ignoreAutoPublish", None)
                     if not str(found.get("publishedDate") or "").strip():
                         found["publishedDate"] = datetime.date.today().isoformat()
+                elif new_stage == "completed":
+                    found["ignoreAutoPublish"] = True
+                    if not str(found.get("completedDate") or "").strip():
+                        found["completedDate"] = datetime.date.today().isoformat()
                 found["updatedAt"] = int(time.time())
                 if body.get("createVaultDraft") and not found.get("vaultPath"):
                     found["vaultPath"] = _create_vault_draft(found, cfg=cfg)

@@ -11,6 +11,8 @@
   --accent-soft: rgba(137, 180, 250, 0.16);
   --ok: #a6e3a1;
   --ok-soft: rgba(166, 227, 161, 0.15);
+  --done: #89dceb;
+  --done-soft: rgba(137, 220, 235, 0.15);
   --warn: #f9e2af;
   --warn-soft: rgba(249, 226, 175, 0.15);
   --purple: #cba6f7;
@@ -159,6 +161,8 @@ html, body {
 .btn-danger { color: var(--danger); border-color: rgba(243, 139, 168, 0.35); background: var(--danger-soft); }
 .btn-warn { color: var(--warn); border-color: rgba(249, 226, 175, 0.4); background: var(--warn-soft); }
 .btn-warn:hover { background: rgba(249, 226, 175, 0.24); border-color: var(--warn); }
+.btn-done { color: var(--done); border-color: rgba(137, 220, 235, 0.45); background: var(--done-soft); }
+.btn-done:hover { background: rgba(137, 220, 235, 0.25); border-color: var(--done); }
 .btn-gemini {
   background: linear-gradient(135deg, rgba(203, 166, 247, 0.22), rgba(137, 180, 250, 0.22));
   border-color: rgba(203, 166, 247, 0.52);
@@ -313,7 +317,7 @@ html, body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(6, minmax(230px, 1fr));
+  grid-template-columns: repeat(7, minmax(220px, 1fr));
   gap: 12px;
   overflow-x: auto;
 }
@@ -425,6 +429,17 @@ html, body {
   color: var(--ok);
   border-color: rgba(166, 227, 161, 0.44);
 }
+.pill-completed {
+  background: var(--done-soft);
+  color: var(--done);
+  border-color: rgba(137, 220, 235, 0.45);
+}
+.pill-destination {
+  background: rgba(137, 220, 235, 0.1);
+  color: #bdebf5;
+  border-color: rgba(137, 220, 235, 0.3);
+  font-weight: 600;
+}
 .pill-live-match {
   background: rgba(166, 227, 161, 0.14);
   color: var(--ok);
@@ -484,6 +499,11 @@ html, body {
   background: var(--ok-soft);
   border-color: rgba(166, 227, 161, 0.48);
   color: var(--ok);
+}
+.toggle-pill-done.active {
+  background: var(--done-soft);
+  border-color: rgba(137, 220, 235, 0.5);
+  color: var(--done);
 }
 .toggle-pill-count {
   font-size: 10.5px;
@@ -546,6 +566,22 @@ html, body {
   background: rgba(166, 227, 161, 0.1);
   border-color: rgba(166, 227, 161, 0.45);
 }
+.completed-shelf-card {
+  background: rgba(137, 220, 235, 0.05);
+  border: 1px solid rgba(137, 220, 235, 0.24);
+  border-left: 3px solid var(--done);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.completed-shelf-card:hover {
+  background: rgba(137, 220, 235, 0.1);
+  border-color: rgba(137, 220, 235, 0.45);
+}
 
 /* Drawer Status Banner */
 .drawer-status-banner {
@@ -561,6 +597,44 @@ html, body {
   font-size: 12px;
 }
 .drawer-status-banner strong { color: var(--ok); }
+.drawer-status-banner-done {
+  background: rgba(137, 220, 235, 0.1);
+  border-color: rgba(137, 220, 235, 0.42);
+}
+.drawer-status-banner-done strong { color: var(--done); }
+
+.completed-outcome-box {
+  background: rgba(137, 220, 235, 0.06);
+  border: 1px solid rgba(137, 220, 235, 0.28);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dest-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.dest-chip {
+  border: 1px solid rgba(137, 220, 235, 0.3);
+  background: rgba(12, 16, 24, 0.55);
+  color: var(--muted);
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.dest-chip:hover { border-color: var(--done); color: var(--text); }
+.dest-chip.active {
+  background: var(--done-soft);
+  border-color: var(--done);
+  color: var(--done);
+}
 
 /* ---- Gemini Pro Filter Bar & Presets ---- */
 .gemini-bar {

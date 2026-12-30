@@ -92,6 +92,10 @@
             <span>✓ Published</span>
             <span class="toggle-pill-count" id="pipePublishedCount">0</span>
           </button>
+          <button type="button" id="btnToggleCompleted" class="toggle-pill toggle-pill-done" title="Show or hide Completed (off-Substack) items inside Studio">
+            <span>✓ Completed</span>
+            <span class="toggle-pill-count" id="pipeCompletedCount">0</span>
+          </button>
         </div>
 
         <div id="liveDraftsStrip" class="live-drafts-strip hidden"></div>
@@ -256,6 +260,7 @@
             <option value="drafting">Drafting / Recording</option>
             <option value="ready">Ready to Publish</option>
             <option value="scheduled">Scheduled</option>
+            <option value="completed">Completed (Off-Substack)</option>
           </select>
         </label>
         <label class="field">
