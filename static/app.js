@@ -2501,13 +2501,6 @@
     ).join("");
     const destDatalistHtml = `<datalist id="completedDestList">${destPresets.map((d) => `<option value="${esc(d)}"></option>`).join("")}</datalist>`;
 
-    const canMoveToPermanent = Boolean(
-      it.vaultPath
-      && String(it.vaultPath).startsWith("03_Outputs/Substack/")
-      && !String(it.vaultPath).startsWith("03_Outputs/Substack/Published/")
-      && it.stage !== "published"
-    );
-
     $("#drawerBody").innerHTML = `
       ${drawerStatusBanner}
       <label class="field">
@@ -2580,12 +2573,6 @@
           ${it.sourcePath ? `<button class="btn btn-ghost btn-sm" id="btnDrOpenSource">Open Source Seed ↗</button>` : ""}
           ${it.matchedPublished && it.stage !== "published" && it.stage !== "completed"
             ? `<button class="btn btn-primary btn-sm" id="btnDrMarkMatchedPublished" title="Live post found: ${esc(it.matchedPublished.url)}">Mark Published (Live Match) ✓</button>`
-            : ""}
-          ${it.stage !== "completed" && it.stage !== "published"
-            ? `<button type="button" class="btn btn-done btn-sm" id="btnDrMarkCompleted" title="Mark this item as completed without publishing to Substack">✓ Mark Completed</button>`
-            : ""}
-          ${canMoveToPermanent
-            ? `<button type="button" class="btn btn-perm btn-sm" id="btnDrMovePermanent" title="Move out of Substack drafts to 05_Knowledge_Base/Permanent Notes/ and remove from Studio tracking">Move to Permanent Notes &amp; Untrack</button>`
             : ""}
           <button type="button" class="btn btn-primary btn-sm" id="btnDrHandoffSubstack" title="Copy formatted HTML draft (frontmatter stripped) to clipboard and open Substack — press Ctrl+V to populate">
             ${it.stage === "published" && isLivePublishedUrl(it.substackUrl)
@@ -2729,7 +2716,12 @@
     $("#drUrl").addEventListener("input", syncDrawerUrlControls);
     $("#drFormat").addEventListener("change", syncDrawerUrlControls);
     $("#drStage").addEventListener("change", syncDrawerUrlControls);
-    $("#drLocation")?.addEventListener("change", syncDrawerUrlControls);
+    $("#drLocation")?.addEventListener("change", () => {
+      if ($("#drLocation").value === "non-substack" && $("#drFormat")) {
+        $("#drFormat").value = "note";
+      }
+      syncDrawerUrlControls();
+    });
     $("#drCompletedDest")?.addEventListener("input", syncDestChipHighlight);
     $("#drDestChips")?.querySelectorAll("[data-dest-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2776,28 +2768,6 @@
         showToast("Could not archive draft");
       }
     });
-    $("#btnDrMovePermanent")?.addEventListener("click", async () => {
-      const ok = window.confirm(
-        `Move "${it.title}" to Permanent Notes?\n\n` +
-        "This will:\n" +
-        "• Set type: permanent, status: active, and substack_status: not-for-substack in YAML frontmatter\n" +
-        "• Strip Substack-draft-only metadata and auto-tags\n" +
-        "• Move the file to 05_Knowledge_Base/Permanent Notes/\n" +
-        "• Log the move in 00_Context/change-log.md\n" +
-        "• Back-sync substack_status: not-for-substack to any linked source note\n" +
-        "• Remove the card from bnleez Press Studio\n\n" +
-        "No files are deleted."
-      );
-      if (!ok) return;
-      try {
-        const res = await apiPost("/api/items/move-permanent", { id: itemId });
-        showToast(res.moved ? "Moved to 05_Knowledge_Base/Permanent Notes/" : "Removed from bnleez Press Studio");
-        closeDrawer();
-        await refreshState(false);
-      } catch {
-        showToast("Could not move note to Permanent Notes");
-      }
-    });
     $("#btnDrHandoffSubstack")?.addEventListener("click", () => {
       const urlVal = validWebUrl($("#drUrl").value);
       if ($("#drStage").value === "published" && isLivePublishedUrl(urlVal)) {
@@ -2832,19 +2802,6 @@
         publishedDate: it.matchedPublished.date || "",
       });
       showToast("Marked published & synced upstream source page");
-      closeDrawer();
-    });
-    $("#btnDrMarkCompleted")?.addEventListener("click", async () => {
-      const todayIso = isoLocalDate(new Date());
-      $("#drStage").value = "completed";
-      if ($("#drCompletedDate") && !$("#drCompletedDate").value) {
-        $("#drCompletedDate").value = todayIso;
-      }
-      await collectAndSave({
-        stage: "completed",
-        completedDate: $("#drCompletedDate")?.value || todayIso,
-      });
-      showToast("Marked Completed (Off-Substack) — kept in vault");
       closeDrawer();
     });
     $("#btnDrReopen")?.addEventListener("click", async () => {
@@ -3098,8 +3055,11 @@
 
   const syncNewLocationLabel = () => {
     const lbl = $("#newCreateVaultLabel");
-    if (!lbl) return;
     const loc = $("#newLocation")?.value || "substack";
+    if (loc === "non-substack" && $("#newFormat")) {
+      $("#newFormat").value = "note";
+    }
+    if (!lbl) return;
     lbl.innerHTML = loc === "non-substack"
       ? 'Also create a Permanent Note in <code>05_Knowledge_Base/Permanent Notes/</code> with YAML frontmatter'
       : 'Also create a structured Markdown draft in <code>03_Outputs/Substack/</code> with YAML frontmatter';

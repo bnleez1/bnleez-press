@@ -161,10 +161,6 @@ html, body {
 .btn-danger { color: var(--danger); border-color: rgba(243, 139, 168, 0.35); background: var(--danger-soft); }
 .btn-warn { color: var(--warn); border-color: rgba(249, 226, 175, 0.4); background: var(--warn-soft); }
 .btn-warn:hover { background: rgba(249, 226, 175, 0.24); border-color: var(--warn); }
-.btn-done { color: var(--done); border-color: rgba(137, 220, 235, 0.45); background: var(--done-soft); }
-.btn-done:hover { background: rgba(137, 220, 235, 0.25); border-color: var(--done); }
-.btn-perm { color: var(--purple); border-color: rgba(203, 166, 247, 0.45); background: var(--purple-soft); }
-.btn-perm:hover { background: rgba(203, 166, 247, 0.25); border-color: var(--purple); }
 .pill-loc-substack {
   background: rgba(250, 179, 135, 0.14);
   border-color: rgba(250, 179, 135, 0.38);

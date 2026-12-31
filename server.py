@@ -1068,12 +1068,14 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
         tags.append(f"lens-{ndaa.lower()}")
 
     if is_non_substack:
+        fmt = "note"
         lines = [
             "---",
             f'id: "{now_id}"',
             f'title: "{title}"',
             "type: permanent",
-            f"content_type: {fmt}",
+            "format: note",
+            "content_type: note",
             f"status: {status_val}",
             "location: non-substack",
             "substack_status: not-for-substack",
@@ -1146,7 +1148,14 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
         if notes_text:
             lines.append(notes_text)
             lines.append("")
-        if fmt == "podcast":
+        if is_non_substack:
+            lines.extend([
+                "## Core Idea",
+                "",
+                "## Notes & Connections",
+                "",
+            ])
+        elif fmt == "podcast":
             lines.extend([
                 "## Cold Open / Hook",
                 "",
@@ -1364,6 +1373,9 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
         lines.append(f"{key}: {quoted}")
 
     set_kv("type", "permanent")
+    set_kv("format", "note")
+    if preserve_stage:
+        set_kv("content_type", "note")
     set_kv("status", target_status)
     set_kv("location", "non-substack")
     set_kv("substack_status", "not-for-substack")
@@ -1593,6 +1605,7 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
                 if src_abs and not os.path.exists(src_abs) and os.path.isfile(perm_candidate):
                     it["vaultPath"] = _to_portable_path(perm_candidate)
                     it["location"] = "non-substack"
+                    it["format"] = "note"
                     it["queueGroup"] = "Permanent Notes"
                     it["ignoreAutoPublish"] = True
                     changed = True
@@ -2132,8 +2145,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 fmt_val = body.get("format") if body.get("format") in FORMATS else "article"
                 stage_val = body.get("stage") if body.get("stage") in STAGES else "idea"
                 loc_val = _normalize_location(body.get("location"), str(body.get("vaultPath") or ""), stage=stage_val)
-                if loc_val == "non-substack" and stage_val == "published":
-                    stage_val = "completed"
+                if loc_val == "non-substack":
+                    fmt_val = "note"
+                    if stage_val == "published":
+                        stage_val = "completed"
                 comp_date = str(body.get("completedDate") or "").strip()[:10]
                 if stage_val == "completed" and not comp_date:
                     comp_date = datetime.date.today().isoformat()
@@ -2218,6 +2233,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 found["location"] = req_location
                 new_stage = str(found.get("stage") or "")
                 new_location = req_location
+                if new_location == "non-substack" and prev_location != "non-substack":
+                    found["format"] = "note"
                 if prev_stage == "published" and new_stage != "published":
                     found["ignoreAutoPublish"] = True
                 elif new_stage == "published":
@@ -2574,6 +2591,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return
             env = _graphical_env()
             cmd: list[str] | None = None
+            prefer_write = False
             if real_local:
                 target = real_local
                 ext = os.path.splitext(target)[1].lower()
@@ -2594,8 +2612,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if cmd is None:
                     self._send_json({"error": "No system URL opener found"}, 500)
                     return
+            mango_layout_ctx = _prepare_mango_editor_layout(env, cmd) if (real_local and prefer_write) else None
             try:
-                subprocess.Popen(
+                proc = subprocess.Popen(
                     cmd,
                     env=env,
                     stdout=subprocess.DEVNULL,
@@ -2605,6 +2624,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             except OSError as e:
                 self._send_json({"error": f"Failed to launch opener: {e}"}, 500)
                 return
+            if mango_layout_ctx:
+                _schedule_mango_editor_layout(mango_layout_ctx, env, proc)
             self._send_json({"ok": True})
             return
 
@@ -2628,6 +2649,357 @@ _GRAPHICAL_ENV_KEYS = (
     "QT_WAYLAND_DISABLE_WINDOWDECORATION",
     "MANGO_INSTANCE_SIGNATURE",
 )
+
+# Default share of the side-by-side split width allocated to the Markdown editor
+# when opened from bnleez Press (~1278px / 1902px = 67.2% vs ~624px / 32.8% for Press).
+DEFAULT_EDITOR_WIDTH_RATIO = 0.672
+_EDITOR_LAYOUT_LOCK = threading.Lock()
+_EDITOR_LAYOUT_SEQ = 0
+
+
+def _editor_width_ratio(env: dict[str, str]) -> float | None:
+    """Resolve target Markdown editor width share (or None when disabled)."""
+    raw = (
+        env.get("BNLEEZ_PRESS_EDITOR_WIDTH_RATIO")
+        or env.get("SUBSTACK_STUDIO_EDITOR_WIDTH_RATIO")
+        or ""
+    ).strip().lower()
+    if not raw:
+        return DEFAULT_EDITOR_WIDTH_RATIO
+    if raw in ("0", "off", "false", "no", "none", "disable", "disabled"):
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return DEFAULT_EDITOR_WIDTH_RATIO
+    if val <= 0:
+        return None
+    if 1.0 < val <= 90.0:
+        val /= 100.0
+    return max(0.35, min(0.85, val))
+
+
+def _mmsg_bin(env: dict[str, str]) -> str | None:
+    if not env.get("MANGO_INSTANCE_SIGNATURE"):
+        return None
+    return shutil.which("mmsg", path=env.get("PATH"))
+
+
+def _mmsg_json(mmsg_bin: str, args: list[str], env: dict[str, str], timeout: float = 1.5) -> dict[str, Any] | None:
+    try:
+        out = subprocess.check_output(
+            [mmsg_bin, *args],
+            env=env,
+            text=True,
+            timeout=timeout,
+            stderr=subprocess.DEVNULL,
+        )
+        data = json.loads(out)
+        return data if isinstance(data, dict) else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _is_tiled_visible_client(client: dict[str, Any]) -> bool:
+    return (
+        bool(client.get("is_visible"))
+        and not client.get("is_floating")
+        and not client.get("is_fullscreen")
+        and not client.get("is_maximized")
+        and not client.get("is_minimized")
+    )
+
+
+def _is_bnleez_press_client(client: dict[str, Any]) -> bool:
+    title = str(client.get("title") or "").lower()
+    appid = str(client.get("appid") or "").lower()
+    return (
+        "bnleez press" in title
+        or "substack studio" in title
+        or "127.0.0.1" in appid
+        or "localhost" in appid
+    )
+
+
+def _find_press_client(clients: list[dict[str, Any]]) -> dict[str, Any] | None:
+    matches = [c for c in clients if _is_tiled_visible_client(c) and _is_bnleez_press_client(c)]
+    if not matches:
+        return None
+    for c in matches:
+        if c.get("is_focused"):
+            return c
+    return matches[0]
+
+
+def _editor_appid_hints(cmd: list[str]) -> set[str]:
+    base = os.path.basename(cmd[0]).lower() if cmd else ""
+    if base in ("", "xdg-open", "gio", "open"):
+        return {"omawrite"}
+    return {base}
+
+
+def _active_tag_and_layout(
+    monitors: list[dict[str, Any]],
+    monitor_name: str,
+    client_tags: list[int],
+) -> tuple[int | None, str]:
+    for mon in monitors:
+        if mon.get("name") != monitor_name:
+            continue
+        active_tags = [int(t) for t in (mon.get("active_tags") or [])]
+        shared = [t for t in active_tags if t in client_tags]
+        if not shared:
+            return None, ""
+        tag_idx = shared[0]
+        layout_sym = str(mon.get("layout_symbol") or "")
+        for tag_info in mon.get("tags") or []:
+            if tag_info.get("index") == tag_idx and tag_info.get("layout"):
+                layout_sym = str(tag_info["layout"])
+                break
+        return tag_idx, layout_sym
+    return None, ""
+
+
+def _clients_side_by_side(press_c: dict[str, Any], editor_c: dict[str, Any]) -> bool:
+    pw, ph = int(press_c.get("width") or 0), int(press_c.get("height") or 0)
+    ew, eh = int(editor_c.get("width") or 0), int(editor_c.get("height") or 0)
+    if pw <= 0 or ph <= 0 or ew <= 0 or eh <= 0:
+        return False
+    px, py = int(press_c.get("x") or 0), int(press_c.get("y") or 0)
+    ex, ey = int(editor_c.get("x") or 0), int(editor_c.get("y") or 0)
+    v_overlap = min(py + ph, ey + eh) - max(py, ey)
+    if v_overlap < min(ph, eh) * 0.5:
+        return False
+    # Non-overlapping horizontally (small 4px tolerance for borders).
+    return (px + pw <= ex + 4) or (ex + ew <= px + 4)
+
+
+def _select_editor_client(
+    clients: list[dict[str, Any]],
+    press_id: int,
+    monitor_name: str,
+    active_tag: int,
+    pre_client_ids: set[int],
+    launched_pid: int | None,
+    appid_hints: set[str],
+    allow_existing: bool,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return (editor_client, is_new) on the same monitor & active tag as press_id."""
+    peers = [
+        c for c in clients
+        if c.get("id") != press_id
+        and _is_tiled_visible_client(c)
+        and c.get("monitor") == monitor_name
+        and active_tag in (c.get("tags") or [])
+    ]
+    for c in peers:
+        if c.get("id") not in pre_client_ids:
+            return c, True
+    if isinstance(launched_pid, int) and launched_pid > 0:
+        for c in peers:
+            if c.get("pid") == launched_pid:
+                return c, False
+    if allow_existing:
+        for c in peers:
+            appid = str(c.get("appid") or "").lower()
+            if any(h == appid or h in appid for h in appid_hints):
+                return c, False
+    return None, False
+
+
+def _prepare_mango_editor_layout(env: dict[str, str], cmd: list[str]) -> dict[str, Any] | None:
+    target_ratio = _editor_width_ratio(env)
+    if target_ratio is None:
+        return None
+    mmsg_bin = _mmsg_bin(env)
+    if not mmsg_bin:
+        return None
+    data = _mmsg_json(mmsg_bin, ["get", "all-clients"], env)
+    if not data:
+        return None
+    clients = data.get("clients") or []
+    press_c = _find_press_client(clients)
+    if not press_c or press_c.get("id") is None:
+        return None
+    return {
+        "mmsg_bin": mmsg_bin,
+        "press_id": int(press_c["id"]),
+        "pre_client_ids": {int(c["id"]) for c in clients if c.get("id") is not None},
+        "appid_hints": _editor_appid_hints(cmd),
+        "target_ratio": target_ratio,
+    }
+
+
+def _apply_mango_editor_width(
+    mmsg_bin: str,
+    env: dict[str, str],
+    press_id: int,
+    editor_id: int,
+    target_ratio: float,
+    sleep_fn: Any = time.sleep,
+) -> bool:
+    """Adjust tiled split width so the Markdown editor takes `target_ratio` of the pair."""
+    prev_width: int | None = None
+    prev_diff: int | None = None
+    sign: int | None = None
+
+    for _ in range(3):
+        clients_data = _mmsg_json(mmsg_bin, ["get", "all-clients"], env)
+        monitors_data = _mmsg_json(mmsg_bin, ["get", "all-monitors"], env)
+        if not clients_data or not monitors_data:
+            return False
+        clients = clients_data.get("clients") or []
+        monitors = monitors_data.get("monitors") or []
+        by_id = {c.get("id"): c for c in clients if c.get("id") is not None}
+        press_c = by_id.get(press_id)
+        editor_c = by_id.get(editor_id)
+        if not press_c or not editor_c:
+            return False
+        if not (_is_tiled_visible_client(press_c) and _is_tiled_visible_client(editor_c)):
+            return False
+        monitor_name = str(press_c.get("monitor") or "")
+        if not monitor_name or editor_c.get("monitor") != monitor_name:
+            return False
+        active_tag, layout_sym = _active_tag_and_layout(monitors, monitor_name, press_c.get("tags") or [])
+        if active_tag is None or active_tag not in (editor_c.get("tags") or []):
+            return False
+
+        if layout_sym == "S":
+            cur_prop = float(editor_c.get("scroller_proportion") or 0.0)
+            if abs(cur_prop - target_ratio) <= 0.02:
+                return True
+            res = _mmsg_json(
+                mmsg_bin,
+                ["dispatch", f"set_proportion,{target_ratio:.3f}", f"client,{editor_id}"],
+                env,
+            )
+            return bool(res and res.get("success"))
+
+        if not _clients_side_by_side(press_c, editor_c):
+            return False
+
+        tiled_on_tag = [
+            c for c in clients
+            if _is_tiled_visible_client(c)
+            and c.get("monitor") == monitor_name
+            and active_tag in (c.get("tags") or [])
+        ]
+        if len(tiled_on_tag) > 2:
+            # Only adjust if Press and Editor are direct horizontal siblings.
+            same_row = (
+                abs(int(press_c["y"]) - int(editor_c["y"])) <= 20
+                and abs(int(press_c["height"]) - int(editor_c["height"])) <= 20
+            )
+            h_gap = min(
+                abs(int(editor_c["x"]) - (int(press_c["x"]) + int(press_c["width"]))),
+                abs(int(press_c["x"]) - (int(editor_c["x"]) + int(editor_c["width"]))),
+            )
+            if not (same_row and h_gap <= 40):
+                return False
+
+        cur_width = int(editor_c["width"])
+        pair_width = int(press_c["width"]) + cur_width
+        if pair_width <= 0:
+            return False
+        target_width = round(pair_width * target_ratio)
+        diff = target_width - cur_width
+        if abs(diff) <= 14:
+            return True
+
+        if sign is None:
+            editor_is_right = int(editor_c["x"]) > int(press_c["x"])
+            sign = -1 if editor_is_right else 1
+        elif prev_width is not None and prev_diff is not None:
+            moved = cur_width - prev_width
+            if moved == 0:
+                return False
+            if moved * prev_diff < 0:
+                sign = -sign
+
+        dx = sign * diff
+        res = _mmsg_json(
+            mmsg_bin,
+            ["dispatch", f"resizewin,{dx:+d},+0", f"client,{editor_id}"],
+            env,
+        )
+        if not (res and res.get("success")):
+            return False
+        prev_width = cur_width
+        prev_diff = diff
+        sleep_fn(0.08)
+
+    return True
+
+
+def _schedule_mango_editor_layout(
+    ctx: dict[str, Any],
+    env: dict[str, str],
+    proc: Any,
+) -> None:
+    global _EDITOR_LAYOUT_SEQ
+    with _EDITOR_LAYOUT_LOCK:
+        _EDITOR_LAYOUT_SEQ += 1
+        seq = _EDITOR_LAYOUT_SEQ
+
+    def _worker() -> None:
+        mmsg_bin = ctx["mmsg_bin"]
+        press_id = ctx["press_id"]
+        pre_client_ids = ctx["pre_client_ids"]
+        appid_hints = ctx["appid_hints"]
+        target_ratio = ctx["target_ratio"]
+        launched_pid = proc.pid if isinstance(getattr(proc, "pid", None), int) else None
+        started = time.monotonic()
+        deadline = started + 4.0
+
+        while time.monotonic() < deadline:
+            if seq != _EDITOR_LAYOUT_SEQ:
+                return
+            clients_data = _mmsg_json(mmsg_bin, ["get", "all-clients"], env)
+            monitors_data = _mmsg_json(mmsg_bin, ["get", "all-monitors"], env)
+            if not clients_data or not monitors_data:
+                return
+            clients = clients_data.get("clients") or []
+            monitors = monitors_data.get("monitors") or []
+            press_c = next((c for c in clients if c.get("id") == press_id), None)
+            if not press_c or not _is_tiled_visible_client(press_c):
+                return
+            monitor_name = str(press_c.get("monitor") or "")
+            active_tag, _ = _active_tag_and_layout(monitors, monitor_name, press_c.get("tags") or [])
+            if active_tag is None:
+                return
+
+            proc_done = False
+            try:
+                proc_done = proc.poll() is not None
+            except Exception:
+                proc_done = False
+            allow_existing = proc_done or (time.monotonic() - started >= 0.35)
+            editor_c, is_new = _select_editor_client(
+                clients,
+                press_id,
+                monitor_name,
+                active_tag,
+                pre_client_ids,
+                launched_pid,
+                appid_hints,
+                allow_existing,
+            )
+            if editor_c and editor_c.get("id") is not None:
+                if is_new:
+                    time.sleep(0.12)
+                if seq != _EDITOR_LAYOUT_SEQ:
+                    return
+                _apply_mango_editor_width(
+                    mmsg_bin,
+                    env,
+                    press_id,
+                    int(editor_c["id"]),
+                    target_ratio,
+                )
+                return
+            time.sleep(0.08)
+
+    threading.Thread(target=_worker, name="mango-editor-layout", daemon=True).start()
 
 
 def _resolve_write_app(env: dict[str, str]) -> str | None:
@@ -2671,14 +3043,27 @@ def _graphical_env() -> dict[str, str]:
     except (OSError, subprocess.SubprocessError):
         pass
 
+    runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     if not env.get("WAYLAND_DISPLAY"):
-        runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
         try:
             for name in sorted(os.listdir(runtime_dir)):
                 if name.startswith("wayland-") and not name.endswith(".lock"):
                     env["WAYLAND_DISPLAY"] = name
                     env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
                     break
+        except OSError:
+            pass
+    if not env.get("MANGO_INSTANCE_SIGNATURE"):
+        try:
+            sockets = [
+                os.path.join(runtime_dir, name)
+                for name in os.listdir(runtime_dir)
+                if name.startswith("mango-") and name.endswith(".sock")
+            ]
+            if sockets:
+                sockets.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                env["MANGO_INSTANCE_SIGNATURE"] = sockets[0]
+                env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
         except OSError:
             pass
     return env

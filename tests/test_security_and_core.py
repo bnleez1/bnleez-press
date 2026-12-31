@@ -637,6 +637,7 @@ class TestHttpServerSecurity(unittest.TestCase):
         self.assertTrue(server._sync_vault_drafts_into_state(cfg))
         keeper_after = next(i for i in cfg["items"] if i["title"] == "Manual Keeper")
         self.assertEqual(keeper_after["location"], "non-substack")
+        self.assertEqual(keeper_after["format"], "note")
         self.assertEqual(keeper_after["stage"], "outline")
         self.assertEqual(keeper_after["vaultPath"], "05_Knowledge_Base/Permanent Notes/Manual Keeper.md")
         self.assertEqual(keeper_after["queueGroup"], "Permanent Notes")
@@ -715,6 +716,7 @@ class TestHttpServerSecurity(unittest.TestCase):
         self.assertEqual(st, 201)
         created = json.loads(create_raw)["item"]
         self.assertEqual(created["location"], "non-substack")
+        self.assertEqual(created["format"], "note")
         self.assertEqual(created["stage"], "outline")
         self.assertEqual(created["vaultPath"], "05_Knowledge_Base/Permanent Notes/Evergreen Teaching Notes.md")
         created_abs = os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes", "Evergreen Teaching Notes.md")
@@ -744,6 +746,7 @@ class TestHttpServerSecurity(unittest.TestCase):
         upd = json.loads(upd_raw)
         self.assertTrue(upd["relocated"])
         self.assertEqual(upd["item"]["location"], "non-substack")
+        self.assertEqual(upd["item"]["format"], "note")
         self.assertEqual(upd["item"]["stage"], "outline")
         self.assertEqual(upd["item"]["vaultPath"], "05_Knowledge_Base/Permanent Notes/Course Design Playbook.md")
         perm_abs = os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes", "Course Design Playbook.md")
@@ -752,6 +755,8 @@ class TestHttpServerSecurity(unittest.TestCase):
         with open(perm_abs, encoding="utf-8") as f:
             pfm, pbody = brain_scanner.parse_frontmatter(f.read())
         self.assertEqual(pfm.get("type"), "permanent")
+        self.assertEqual(pfm.get("format"), "note")
+        self.assertEqual(pfm.get("content_type"), "note")
         self.assertEqual(pfm.get("status"), "outline")
         self.assertEqual(pfm.get("location"), "non-substack")
         self.assertEqual(pfm.get("substack_status"), "not-for-substack")
@@ -817,6 +822,241 @@ class TestHttpServerSecurity(unittest.TestCase):
         self.assertEqual(bfm.get("target"), "substack")
         self.assertEqual(bfm.get("location"), "substack")
         self.assertEqual(bfm.get("status"), "draft")
+
+
+class TestMangoEditorWindowWidth(unittest.TestCase):
+    def test_editor_width_ratio_parsing(self) -> None:
+        self.assertAlmostEqual(server._editor_width_ratio({}), server.DEFAULT_EDITOR_WIDTH_RATIO)
+        self.assertAlmostEqual(server._editor_width_ratio({"BNLEEZ_PRESS_EDITOR_WIDTH_RATIO": "0.70"}), 0.70)
+        self.assertAlmostEqual(server._editor_width_ratio({"BNLEEZ_PRESS_EDITOR_WIDTH_RATIO": "67.2"}), 0.672)
+        self.assertAlmostEqual(server._editor_width_ratio({"BNLEEZ_PRESS_EDITOR_WIDTH_RATIO": "0.99"}), 0.85)
+        self.assertAlmostEqual(server._editor_width_ratio({"BNLEEZ_PRESS_EDITOR_WIDTH_RATIO": "0.10"}), 0.35)
+        self.assertIsNone(server._editor_width_ratio({"BNLEEZ_PRESS_EDITOR_WIDTH_RATIO": "0"}))
+        self.assertIsNone(server._editor_width_ratio({"BNLEEZ_PRESS_EDITOR_WIDTH_RATIO": "off"}))
+
+    def test_apply_mango_editor_width_dwindle_right_split(self) -> None:
+        state = {
+            "press_w": 951,
+            "editor_w": 951,
+            "dispatched": [],
+        }
+
+        def fake_mmsg(_bin: str, args: list[str], _env: dict[str, str], timeout: float = 1.5) -> dict:
+            if args == ["get", "all-clients"]:
+                return {
+                    "clients": [
+                        {
+                            "id": 5,
+                            "title": "bnleez Press — benjaminlstewart.com",
+                            "appid": "vivaldi-127.0.0.1__-Default",
+                            "monitor": "eDP-1",
+                            "tags": [2],
+                            "is_visible": True,
+                            "is_focused": False,
+                            "is_floating": False,
+                            "is_fullscreen": False,
+                            "is_maximized": False,
+                            "is_minimized": False,
+                            "x": 6,
+                            "y": 58,
+                            "width": state["press_w"],
+                            "height": 1136,
+                        },
+                        {
+                            "id": 116,
+                            "title": "Word form.md - Write",
+                            "appid": "omawrite",
+                            "monitor": "eDP-1",
+                            "tags": [2],
+                            "is_visible": True,
+                            "is_focused": True,
+                            "is_floating": False,
+                            "is_fullscreen": False,
+                            "is_maximized": False,
+                            "is_minimized": False,
+                            "x": 6 + state["press_w"] + 6,
+                            "y": 58,
+                            "width": state["editor_w"],
+                            "height": 1136,
+                        },
+                    ]
+                }
+            if args == ["get", "all-monitors"]:
+                return {
+                    "monitors": [
+                        {
+                            "name": "eDP-1",
+                            "active_tags": [2],
+                            "layout_symbol": "DW",
+                            "tags": [{"index": 2, "is_active": True, "layout": "DW"}],
+                        }
+                    ]
+                }
+            if args[0] == "dispatch" and args[1].startswith("resizewin,"):
+                state["dispatched"].append(args)
+                dx = int(args[1].split(",")[1])
+                # In Mango dwindle, positive dx grows left child (press) and shrinks right child (editor).
+                state["press_w"] += dx
+                state["editor_w"] -= dx
+                return {"success": True}
+            return {}
+
+        with mock.patch.object(server, "_mmsg_json", side_effect=fake_mmsg):
+            ok = server._apply_mango_editor_width(
+                "/usr/bin/mmsg",
+                {},
+                press_id=5,
+                editor_id=116,
+                target_ratio=server.DEFAULT_EDITOR_WIDTH_RATIO,
+                sleep_fn=lambda _s: None,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(state["editor_w"], 1278)
+        self.assertEqual(state["press_w"], 624)
+        self.assertEqual(state["dispatched"], [["dispatch", "resizewin,-327,+0", "client,116"]])
+
+    def test_apply_mango_editor_width_noop_when_already_sized(self) -> None:
+        dispatched: list[list[str]] = []
+
+        def fake_mmsg(_bin: str, args: list[str], _env: dict[str, str], timeout: float = 1.5) -> dict:
+            if args == ["get", "all-clients"]:
+                return {
+                    "clients": [
+                        {
+                            "id": 5, "title": "bnleez Press", "appid": "vivaldi-127.0.0.1__-Default",
+                            "monitor": "eDP-1", "tags": [2], "is_visible": True, "is_floating": False,
+                            "is_fullscreen": False, "is_maximized": False, "is_minimized": False,
+                            "x": 6, "y": 58, "width": 624, "height": 1136,
+                        },
+                        {
+                            "id": 116, "title": "Draft.md - Write", "appid": "omawrite",
+                            "monitor": "eDP-1", "tags": [2], "is_visible": True, "is_floating": False,
+                            "is_fullscreen": False, "is_maximized": False, "is_minimized": False,
+                            "x": 636, "y": 58, "width": 1278, "height": 1136,
+                        },
+                    ]
+                }
+            if args == ["get", "all-monitors"]:
+                return {"monitors": [{"name": "eDP-1", "active_tags": [2], "tags": [{"index": 2, "layout": "DW"}]}]}
+            dispatched.append(args)
+            return {"success": True}
+
+        with mock.patch.object(server, "_mmsg_json", side_effect=fake_mmsg):
+            ok = server._apply_mango_editor_width(
+                "/usr/bin/mmsg", {}, 5, 116, server.DEFAULT_EDITOR_WIDTH_RATIO, sleep_fn=lambda _s: None
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(dispatched, [])
+
+    def test_apply_mango_editor_width_left_split_and_scroller(self) -> None:
+        state = {"editor_w": 951, "press_w": 951, "dispatched": []}
+
+        def fake_left(_bin: str, args: list[str], _env: dict[str, str], timeout: float = 1.5) -> dict:
+            if args == ["get", "all-clients"]:
+                return {
+                    "clients": [
+                        {
+                            "id": 116, "title": "Draft.md - Write", "appid": "omawrite",
+                            "monitor": "eDP-1", "tags": [2], "is_visible": True, "is_floating": False,
+                            "is_fullscreen": False, "is_maximized": False, "is_minimized": False,
+                            "x": 6, "y": 58, "width": state["editor_w"], "height": 1136,
+                        },
+                        {
+                            "id": 5, "title": "bnleez Press", "appid": "vivaldi-127.0.0.1__-Default",
+                            "monitor": "eDP-1", "tags": [2], "is_visible": True, "is_floating": False,
+                            "is_fullscreen": False, "is_maximized": False, "is_minimized": False,
+                            "x": 6 + state["editor_w"] + 6, "y": 58, "width": state["press_w"], "height": 1136,
+                        },
+                    ]
+                }
+            if args == ["get", "all-monitors"]:
+                return {"monitors": [{"name": "eDP-1", "active_tags": [2], "tags": [{"index": 2, "layout": "T"}]}]}
+            if args[0] == "dispatch" and args[1].startswith("resizewin,"):
+                state["dispatched"].append(args)
+                dx = int(args[1].split(",")[1])
+                state["editor_w"] += dx
+                state["press_w"] -= dx
+                return {"success": True}
+            return {}
+
+        with mock.patch.object(server, "_mmsg_json", side_effect=fake_left):
+            ok = server._apply_mango_editor_width(
+                "/usr/bin/mmsg", {}, 5, 116, server.DEFAULT_EDITOR_WIDTH_RATIO, sleep_fn=lambda _s: None
+            )
+        self.assertTrue(ok)
+        self.assertEqual(state["editor_w"], 1278)
+        self.assertEqual(state["dispatched"], [["dispatch", "resizewin,+327,+0", "client,116"]])
+
+        scroller_dispatched: list[list[str]] = []
+
+        def fake_scroller(_bin: str, args: list[str], _env: dict[str, str], timeout: float = 1.5) -> dict:
+            if args == ["get", "all-clients"]:
+                return {
+                    "clients": [
+                        {
+                            "id": 5, "title": "bnleez Press", "appid": "vivaldi-127.0.0.1__-Default",
+                            "monitor": "eDP-1", "tags": [2], "is_visible": True, "is_floating": False,
+                            "is_fullscreen": False, "is_maximized": False, "is_minimized": False,
+                            "x": 6, "y": 58, "width": 951, "height": 1136, "scroller_proportion": 0.5,
+                        },
+                        {
+                            "id": 116, "title": "Draft.md - Write", "appid": "omawrite",
+                            "monitor": "eDP-1", "tags": [2], "is_visible": True, "is_floating": False,
+                            "is_fullscreen": False, "is_maximized": False, "is_minimized": False,
+                            "x": 963, "y": 58, "width": 951, "height": 1136, "scroller_proportion": 0.5,
+                        },
+                    ]
+                }
+            if args == ["get", "all-monitors"]:
+                return {"monitors": [{"name": "eDP-1", "active_tags": [2], "tags": [{"index": 2, "layout": "S"}]}]}
+            scroller_dispatched.append(args)
+            return {"success": True}
+
+        with mock.patch.object(server, "_mmsg_json", side_effect=fake_scroller):
+            ok = server._apply_mango_editor_width(
+                "/usr/bin/mmsg", {}, 5, 116, server.DEFAULT_EDITOR_WIDTH_RATIO, sleep_fn=lambda _s: None
+            )
+        self.assertTrue(ok)
+        self.assertEqual(scroller_dispatched, [["dispatch", "set_proportion,0.672", "client,116"]])
+
+    def test_select_editor_client_prefers_new_then_existing_hint(self) -> None:
+        clients = [
+            {
+                "id": 5, "pid": 100, "appid": "vivaldi-127.0.0.1__-Default", "monitor": "eDP-1",
+                "tags": [2], "is_visible": True, "is_floating": False, "is_fullscreen": False,
+                "is_maximized": False, "is_minimized": False,
+            },
+            {
+                "id": 116, "pid": 200, "appid": "omawrite", "monitor": "eDP-1",
+                "tags": [2], "is_visible": True, "is_floating": False, "is_fullscreen": False,
+                "is_maximized": False, "is_minimized": False,
+            },
+        ]
+        # Before allow_existing, pre-existing omawrite is not selected when pid differs
+        ed, is_new = server._select_editor_client(
+            clients, 5, "eDP-1", 2, pre_client_ids={5, 116}, launched_pid=999,
+            appid_hints={"omawrite"}, allow_existing=False,
+        )
+        self.assertIsNone(ed)
+        self.assertFalse(is_new)
+
+        # Once allow_existing is True (e.g. single-instance handoff exited), existing omawrite is selected
+        ed, is_new = server._select_editor_client(
+            clients, 5, "eDP-1", 2, pre_client_ids={5, 116}, launched_pid=999,
+            appid_hints={"omawrite"}, allow_existing=True,
+        )
+        self.assertEqual(ed["id"], 116)
+        self.assertFalse(is_new)
+
+        # Brand new client is immediately selected with is_new=True
+        ed, is_new = server._select_editor_client(
+            clients, 5, "eDP-1", 2, pre_client_ids={5}, launched_pid=999,
+            appid_hints={"omawrite"}, allow_existing=False,
+        )
+        self.assertEqual(ed["id"], 116)
+        self.assertTrue(is_new)
 
 
 if __name__ == "__main__":

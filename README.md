@@ -43,6 +43,7 @@ Open `http://127.0.0.1:47821` in your browser.
 | `BNLEEZ_PRESS_TOPICS` | *(empty)* | Optional JSON file of curated seed topics |
 | `BNLEEZ_PRESS_COOKIE` | `~/.config/bnleez-press/substack-cookie` | Optional `0600` file holding `connect.sid` to mirror live Substack drafts |
 | `BNLEEZ_PRESS_EDITOR` | `omawrite` / `xdg-open` | Preferred local Markdown editor |
+| `BNLEEZ_PRESS_EDITOR_WIDTH_RATIO` | `0.672` | Side-by-side width share for the Markdown editor on MangoWM (`0.35`–`0.85`, or `0` to disable) |
 | `GEMINI_API_KEY` | `~/.config/bnleez-press/gemini-key` | Optional Google AI Studio key for Gemini Pro filter tailoring |
 
 *(Legacy `SUBSTACK_STUDIO_*` environment variables and `~/.config/substack-studio/` paths remain supported as fallbacks.)*
