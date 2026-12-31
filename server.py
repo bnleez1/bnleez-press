@@ -61,6 +61,7 @@ SUBSTACK_DRAFTS_DIR = os.path.join(VAULT, "03_Outputs", "Substack")
 SUBSTACK_QUEUE_DIR = os.path.join(SUBSTACK_DRAFTS_DIR, "Queue")
 SUBSTACK_PUBLISHED_DIR = os.path.join(SUBSTACK_DRAFTS_DIR, "Published")
 SUBSTACK_RETIRED_DIR = os.path.join(VAULT, "04_Archive", "Retired_Substack_Drafts")
+PERMANENT_NOTES_DIR = os.path.join(VAULT, "05_Knowledge_Base", "Permanent Notes")
 CHANGE_LOG_FILE = os.path.join(VAULT, "00_Context", "change-log.md")
 PAGES_DIR = os.path.join(VAULT, "02_Creation", "Concepts_&_Themes", "Pages")
 
@@ -78,9 +79,11 @@ CSP_POLICY = (
 
 STAGES = ["idea", "outline", "drafting", "ready", "scheduled", "published", "completed"]
 TERMINAL_STAGES = {"published", "completed"}
+LOCATIONS = ["substack", "non-substack"]
 FORMATS = ["article", "note", "podcast", "video", "live"]
 NDAA_STAGES = ["Notice", "Decide", "Assess", "Adapt"]
 COMPLETED_DESTINATIONS = [
+    "Permanent Note",
     "Shared Directly",
     "Classroom",
     "Website",
@@ -628,8 +631,39 @@ def _resolve_portable_path(path: str) -> str:
     return raw
 
 
+def _normalize_location(
+    raw: Any = None,
+    vault_path: str = "",
+    fm: dict[str, Any] | None = None,
+    stage: str = "",
+) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("substack", "non-substack"):
+        return s
+    if s in ("permanent", "permanent-notes", "permanent notes", "off-substack", "non_substack", "non substack"):
+        return "non-substack"
+    rel = _to_portable_path(vault_path)
+    if rel.startswith("05_Knowledge_Base/Permanent Notes/"):
+        return "non-substack"
+    if isinstance(fm, dict):
+        fm_loc = str(fm.get("location") or "").strip().lower()
+        if fm_loc in ("substack", "non-substack"):
+            return fm_loc
+        if fm_loc in ("permanent", "permanent-notes", "off-substack", "non_substack", "non substack"):
+            return "non-substack"
+        fm_target = str(fm.get("target") or "").strip().lower()
+        if fm_target in ("non-substack", "permanent", "permanent-notes", "knowledge-base", "off-substack"):
+            return "non-substack"
+        fm_sub = str(fm.get("substack_status") or "").strip().lower()
+        if fm_sub in ("not-for-substack", "skipped"):
+            return "non-substack"
+    return "substack"
+
+
 def _queue_group_for_rel(rel_path: str) -> str:
     rel = _to_portable_path(rel_path)
+    if rel.startswith("05_Knowledge_Base/Permanent Notes/"):
+        return "Permanent Notes"
     prefix = "03_Outputs/Substack/"
     if not rel.startswith(prefix):
         return "Active"
@@ -728,6 +762,8 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
         "scheduled": "scheduled",
         "published": "published",
         "completed": "skipped",
+        "permanent": "not-for-substack",
+        "not-for-substack": "not-for-substack",
         "archived": "archived",
     }
     sub_status = status_map.get((stage or "").lower())
@@ -787,14 +823,17 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
 
 
 def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
-    """Safely update YAML frontmatter keys in a vault draft while keeping body intact."""
+    """Safely update YAML frontmatter keys in a vault draft or permanent note while keeping body intact."""
     abs_path = _resolve_portable_path(path)
     if not abs_path or not os.path.isfile(abs_path):
         return
-    # Safety guard: only write inside 03_Outputs/Substack/
+    # Safety guard: only write inside 03_Outputs/Substack/ or 05_Knowledge_Base/Permanent Notes/
     real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
+    real_perm = os.path.realpath(PERMANENT_NOTES_DIR)
     real_target = os.path.realpath(abs_path)
-    if not real_target.startswith(real_drafts + os.sep):
+    in_drafts = real_target.startswith(real_drafts + os.sep)
+    in_perm = real_target.startswith(real_perm + os.sep)
+    if not (in_drafts or in_perm):
         return
     try:
         with open(real_target, encoding="utf-8") as f:
@@ -802,19 +841,27 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
     except OSError:
         return
 
+    loc_val = _normalize_location(updates.get("location"), path)
+    is_non_substack = loc_val == "non-substack"
+
     m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", raw, re.DOTALL)
     if not m:
         st_raw = str(updates.get("stage", "drafting"))
         title_clean = _clean_yaml_scalar(updates.get("title", "")).replace('"', "'")
         fm_lines = [
             f'title: "{title_clean}"',
-            "type: output",
-            "target: substack",
+            f'type: {"permanent" if is_non_substack else "output"}',
+            f'location: {loc_val}',
             f'status: {"draft" if st_raw == "drafting" else st_raw}',
             f'updated: {datetime.date.today().isoformat()}',
         ]
+        if is_non_substack:
+            fm_lines.append("substack_status: not-for-substack")
+        else:
+            fm_lines.insert(2, "target: substack")
+            if st_raw == "completed":
+                fm_lines.append("substack_status: skipped")
         if st_raw == "completed":
-            fm_lines.append("substack_status: skipped")
             if str(updates.get("completedDate") or "").strip():
                 fm_lines.append(f'completed_date: "{_clean_yaml_scalar(updates.get("completedDate"))[:10]}"')
             if str(updates.get("completedDestination") or "").strip():
@@ -855,23 +902,33 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
         set_kv("title", str(updates["title"]))
     if "subtitle" in updates:
         set_kv("subtitle", str(updates["subtitle"]))
+    if "location" in updates:
+        set_kv("location", loc_val)
+        if is_non_substack:
+            set_kv("type", "permanent")
+            set_kv("substack_status", "not-for-substack")
+        else:
+            set_kv("type", "output")
+            set_kv("target", "substack")
     if "stage" in updates:
         st_val = str(updates["stage"])
         mapped_status = stage_map.get(st_val, "draft")
         set_kv("status", mapped_status)
-        if st_val == "completed":
+        if is_non_substack:
+            set_kv("substack_status", "not-for-substack")
+        elif st_val == "completed":
             set_kv("substack_status", "skipped")
         elif any(re.match(r"^substack_status\s*:", ln) for ln in lines):
             set_kv("substack_status", mapped_status)
     if "pillar" in updates:
         set_kv("pillar", str(updates["pillar"]))
-    if "section" in updates:
+    if "section" in updates and not is_non_substack:
         set_kv("newsletter_section", str(updates["section"]))
     if "format" in updates:
         set_kv("content_type", str(updates["format"]))
     if "ndaa" in updates:
         set_kv("ndaa", str(updates["ndaa"]))
-    if "substackUrl" in updates:
+    if "substackUrl" in updates and not is_non_substack:
         u_val = str(updates["substackUrl"])
         is_live_u = "/p/" in u_val or "substack.com/@" in u_val
         if is_live_u or any(re.match(r"^substack_url\s*:", ln) for ln in lines):
@@ -918,13 +975,17 @@ def _configured_lenses(cfg: dict[str, Any] | None = None) -> list[str]:
 
 
 def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None) -> str:
-    """Copy-and-compile a Substack draft .md inside 03_Outputs/Substack/ (or Queue/).
+    """Copy-and-compile a vault note inside 03_Outputs/Substack/ (or Queue/), or 05_Knowledge_Base/Permanent Notes/.
 
+    If item['location'] == 'non-substack', writes directly to 05_Knowledge_Base/Permanent Notes/
+    with type: permanent, location: non-substack, and substack_status: not-for-substack.
     If item['sourcePath'] points to an existing vault note (e.g. Concepts_&_Themes/Pages/),
     preserves its full body and topical metadata instead of creating an empty skeleton,
     and returns a portable vault-relative path.
     """
     stage = str(item.get("stage") or "outline").lower()
+    location = _normalize_location(item.get("location"))
+    is_non_substack = location == "non-substack"
     src_portable = _to_portable_path(str(item.get("sourcePath") or ""))
     src_abs = _resolve_portable_path(src_portable) if src_portable else ""
 
@@ -937,8 +998,10 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
         except OSError:
             src_fm, src_body = {}, ""
 
-    # Route queued/outlined items from source notes into Queue/ (using optional seriesRoutes tag mapping)
-    if stage in ("idea", "outline") and src_portable:
+    if is_non_substack:
+        subdir = PERMANENT_NOTES_DIR
+    elif stage in ("idea", "outline") and src_portable:
+        # Route queued/outlined items from source notes into Queue/ (using optional seriesRoutes tag mapping)
         src_tags_low = {str(t).lower() for t in (src_fm.get("tags") or []) if isinstance(src_fm.get("tags"), list)}
         series_routes = (cfg or {}).get("seriesRoutes") if isinstance(cfg, dict) else {}
         routed_folder = "Standalone"
@@ -975,7 +1038,16 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
     src_note_name = _clean_yaml_scalar(os.path.splitext(os.path.basename(src_abs))[0] if src_abs else "")
     notes_text = str(item.get("notes") or "").strip()
 
-    status_val = "completed" if stage == "completed" else ("outline" if stage in ("idea", "outline") else "draft")
+    stage_status_map = {
+        "idea": "idea",
+        "outline": "outline",
+        "drafting": "draft",
+        "ready": "ready",
+        "scheduled": "scheduled",
+        "published": "published",
+        "completed": "completed",
+    }
+    status_val = stage_status_map.get(stage, "outline")
     completed_date_val = _clean_yaml_scalar(item.get("completedDate") or "").replace('"', '\\"')
     completed_dest_val = _clean_yaml_scalar(item.get("completedDestination") or "").replace('"', '\\"')
     format_val = "podcast" if fmt == "podcast" else "essay"
@@ -986,7 +1058,7 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
         "video": "substack-video",
         "live": "substack-live",
     }
-    tags = [tag_map.get(fmt, "substack-essay")]
+    tags = [] if is_non_substack else [tag_map.get(fmt, "substack-essay")]
     if isinstance(src_fm.get("tags"), list):
         for t in src_fm["tags"]:
             ts = str(t).strip()
@@ -995,43 +1067,74 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
     if ndaa and f"lens-{ndaa.lower()}" not in {t.lower() for t in tags} and f"ndaa-{ndaa.lower()}" not in {t.lower() for t in tags}:
         tags.append(f"lens-{ndaa.lower()}")
 
-    lines = [
-        "---",
-        f'id: "{now_id}"',
-        f'title: "{title}"',
-        "type: output",
-        f"format: {format_val}",
-        f"content_type: {fmt}",
-        f"status: {status_val}",
-        "visibility: public",
-        f'created: "{today}"',
-        f'updated: "{today}"',
-        f'summary: "{summary}"',
-        "target: substack",
-        f'subtitle: "{subtitle}"',
-        f'pillar: "{pillar}"',
-        f'ndaa: "{ndaa}"',
-        f'newsletter_section: "{section}"',
-        f'target_date: "{target_date_val}"',
-        f'substack_url: "{substack_url_val}"',
-        "workflow: write-first",
-    ]
-    if stage == "completed":
-        lines.append("substack_status: skipped")
-        if completed_date_val:
-            lines.append(f'completed_date: "{completed_date_val}"')
-        if completed_dest_val:
-            lines.append(f'completed_destination: "{completed_dest_val}"')
-    if audience:
-        lines.insert(15, f'audience: "{audience}"')
+    if is_non_substack:
+        lines = [
+            "---",
+            f'id: "{now_id}"',
+            f'title: "{title}"',
+            "type: permanent",
+            f"content_type: {fmt}",
+            f"status: {status_val}",
+            "location: non-substack",
+            "substack_status: not-for-substack",
+            "visibility: public",
+            f'created: "{today}"',
+            f'updated: "{today}"',
+            f'summary: "{summary}"',
+            f'subtitle: "{subtitle}"',
+            f'pillar: "{pillar}"',
+            f'ndaa: "{ndaa}"',
+            f'target_date: "{target_date_val}"',
+        ]
+        if audience:
+            lines.append(f'audience: "{audience}"')
+        if stage == "completed":
+            if completed_date_val:
+                lines.append(f'completed_date: "{completed_date_val}"')
+            if completed_dest_val:
+                lines.append(f'completed_destination: "{completed_dest_val}"')
+    else:
+        lines = [
+            "---",
+            f'id: "{now_id}"',
+            f'title: "{title}"',
+            "type: output",
+            f"format: {format_val}",
+            f"content_type: {fmt}",
+            f"status: {status_val}",
+            "location: substack",
+            "visibility: public",
+            f'created: "{today}"',
+            f'updated: "{today}"',
+            f'summary: "{summary}"',
+            "target: substack",
+            f'subtitle: "{subtitle}"',
+            f'pillar: "{pillar}"',
+            f'ndaa: "{ndaa}"',
+            f'newsletter_section: "{section}"',
+            f'target_date: "{target_date_val}"',
+            f'substack_url: "{substack_url_val}"',
+            "workflow: write-first",
+        ]
+        if stage == "completed":
+            lines.append("substack_status: skipped")
+            if completed_date_val:
+                lines.append(f'completed_date: "{completed_date_val}"')
+            if completed_dest_val:
+                lines.append(f'completed_destination: "{completed_dest_val}"')
+        if audience:
+            lines.insert(16, f'audience: "{audience}"')
     if src_note_name:
         lines.append("source_notes:")
         lines.append(f'  - "[[{src_note_name}]]"')
     else:
         lines.append("source_notes: []")
-    lines.append("tags:")
-    for t in tags[:8]:
-        lines.append(f"  - {t}")
+    if tags:
+        lines.append("tags:")
+        for t in tags[:8]:
+            lines.append(f"  - {t}")
+    else:
+        lines.append("tags: []")
     lines.append("---")
     lines.append("")
 
@@ -1084,7 +1187,7 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
 
     _atomic_write_text(dest, "\n".join(lines))
     if src_portable:
-        _sync_upstream_source(src_portable, stage)
+        _sync_upstream_source(src_portable, "permanent" if is_non_substack else stage)
     return _to_portable_path(dest)
 
 
@@ -1119,14 +1222,14 @@ def _promote_item_to_active(item: dict[str, Any]) -> bool:
     return True
 
 
-def _append_change_log(orig_rel: str, dest_rel: str, rationale: str) -> None:
+def _append_change_log(orig_rel: str, dest_rel: str, rationale: str, heading: str = "bnleez Press Archive") -> None:
     """Append a non-destructive move entry to 00_Context/change-log.md."""
     if not os.path.isfile(CHANGE_LOG_FILE):
         return
     today = datetime.date.today().isoformat()
     safe_reason = rationale.replace("|", "/").strip() or "Retired Substack draft via bnleez Press"
     block = (
-        f"\n### bnleez Press Archive ({today})\n\n"
+        f"\n### {heading} ({today})\n\n"
         "| Original Path | New Path | Rationale |\n"
         "| :--- | :--- | :--- |\n"
         f"| `{orig_rel}` | `{dest_rel}` | {safe_reason} |\n"
@@ -1138,6 +1241,241 @@ def _append_change_log(orig_rel: str, dest_rel: str, rationale: str) -> None:
         _atomic_write_text(CHANGE_LOG_FILE, existing + sep + block)
     except OSError:
         pass
+
+
+def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserve_stage: bool = False) -> None:
+    """Convert a Substack draft's YAML frontmatter into a clean non-Substack permanent note."""
+    abs_path = _resolve_portable_path(path)
+    if not abs_path or not os.path.isfile(abs_path):
+        return
+    real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
+    real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
+    real_target = os.path.realpath(abs_path)
+    if not real_target.startswith(real_drafts + os.sep) or real_target.startswith(real_pub + os.sep):
+        return
+    try:
+        with open(real_target, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return
+
+    today = datetime.date.today().isoformat()
+    stage_status_map = {
+        "idea": "idea",
+        "outline": "outline",
+        "drafting": "draft",
+        "ready": "ready",
+        "scheduled": "scheduled",
+        "completed": "completed",
+    }
+    target_status = stage_status_map.get(str(item.get("stage") or "").lower(), "active") if preserve_stage else "active"
+    m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", raw, re.DOTALL)
+    if not m:
+        title_clean = _clean_yaml_scalar(item.get("title") or os.path.splitext(os.path.basename(real_target))[0]).replace('"', "'")
+        fm_lines = [
+            f'title: "{title_clean}"',
+            "type: permanent",
+            f"status: {target_status}",
+            "location: non-substack",
+            "substack_status: not-for-substack",
+            f'updated: "{today}"',
+        ]
+        _atomic_write_text(real_target, "---\n" + "\n".join(fm_lines) + "\n---\n\n" + raw)
+        return
+
+    fm_lines_in = m.group(1).splitlines()
+    body = raw[m.end():]
+
+    strip_always = {"newsletter_section"}
+    if not preserve_stage:
+        strip_always |= {
+            "content_type",
+            "target_date",
+            "completed_date",
+            "completed_destination",
+        }
+    strip_if_empty = {"substack_url", "substack_draft_url"}
+    substack_auto_tags = {
+        "substack-essay",
+        "substack-note",
+        "substack-podcast",
+        "substack-video",
+        "substack-live",
+    }
+
+    lines: list[str] = []
+    i = 0
+    while i < len(fm_lines_in):
+        ln = fm_lines_in[i]
+        km = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", ln)
+        if km:
+            key = km.group(1)
+            val_raw = km.group(2).strip()
+            val_unquoted = val_raw.strip('"').strip("'").strip().lower()
+
+            if key in strip_always:
+                i += 1
+                continue
+            if key == "target" and val_unquoted == "substack":
+                i += 1
+                continue
+            if key == "workflow" and val_unquoted == "write-first":
+                i += 1
+                continue
+            if key in strip_if_empty and not val_unquoted:
+                i += 1
+                continue
+            if key == "tags":
+                if val_raw.startswith("[") and val_raw.endswith("]"):
+                    inner = [t.strip() for t in val_raw[1:-1].split(",") if t.strip()]
+                    kept = [t for t in inner if t.strip('"').strip("'").strip().lower() not in substack_auto_tags]
+                    lines.append(f"tags: [{', '.join(kept)}]" if kept else "tags: []")
+                    i += 1
+                    continue
+                if not val_raw:
+                    tag_items: list[str] = []
+                    j = i + 1
+                    while j < len(fm_lines_in) and re.match(r"^\s+-\s+", fm_lines_in[j]):
+                        item_val = re.sub(r"^\s+-\s+", "", fm_lines_in[j]).strip().strip('"').strip("'").strip().lower()
+                        if item_val not in substack_auto_tags:
+                            tag_items.append(fm_lines_in[j])
+                        j += 1
+                    if tag_items:
+                        lines.append("tags:")
+                        lines.extend(tag_items)
+                    else:
+                        lines.append("tags: []")
+                    i = j
+                    continue
+        lines.append(ln)
+        i += 1
+
+    def set_kv(key: str, val: str) -> None:
+        clean = _clean_yaml_scalar(val)
+        quoted = clean
+        if any(c in clean for c in (":", "#", '"', "'")) or clean == "":
+            escaped = clean.replace('"', '\\"')
+            quoted = f'"{escaped}"'
+        pattern = re.compile(rf"^{re.escape(key)}\s*:")
+        for idx, existing_ln in enumerate(lines):
+            if pattern.match(existing_ln):
+                lines[idx] = f"{key}: {quoted}"
+                return
+        lines.append(f"{key}: {quoted}")
+
+    set_kv("type", "permanent")
+    set_kv("status", target_status)
+    set_kv("location", "non-substack")
+    set_kv("substack_status", "not-for-substack")
+    set_kv("updated", today)
+    _atomic_write_text(real_target, "---\n" + "\n".join(lines) + "\n---\n" + body)
+
+
+def _relocate_item_for_location(
+    item: dict[str, Any],
+    new_location: str,
+    cfg: dict[str, Any] | None = None,
+    reason: str = "",
+) -> tuple[bool, str]:
+    """Automatically sync a tracked item's .md file between 03_Outputs/Substack/ and 05_Knowledge_Base/Permanent Notes/."""
+    loc = _normalize_location(new_location)
+    rel = _to_portable_path(item.get("vaultPath") or "")
+    if not rel:
+        return False, ""
+
+    real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
+    real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
+    real_perm = os.path.realpath(PERMANENT_NOTES_DIR)
+    src_abs = os.path.realpath(_resolve_portable_path(rel))
+    if not os.path.isfile(src_abs):
+        return False, ""
+
+    if loc == "non-substack":
+        if not rel.startswith("03_Outputs/Substack/") or rel.startswith("03_Outputs/Substack/Published/"):
+            return False, ""
+        if not src_abs.startswith(real_drafts + os.sep) or src_abs.startswith(real_pub + os.sep):
+            return False, ""
+        _prepare_permanent_note_frontmatter(rel, item, preserve_stage=True)
+        os.makedirs(PERMANENT_NOTES_DIR, exist_ok=True)
+        base_name = os.path.basename(src_abs)
+        stem, ext = os.path.splitext(base_name)
+        dest = os.path.join(PERMANENT_NOTES_DIR, base_name)
+        counter = 2
+        while os.path.exists(dest):
+            dest = os.path.join(PERMANENT_NOTES_DIR, f"{stem} ({counter}){ext}")
+            counter += 1
+        shutil.move(src_abs, dest)
+        dest_rel = _to_portable_path(dest)
+        item["vaultPath"] = dest_rel
+        item["queueGroup"] = "Permanent Notes"
+        if str(item.get("id") or "").startswith("vault_"):
+            item["id"] = f"vault_{hashlib.sha1(dest_rel.encode('utf-8')).hexdigest()[:10]}"
+        rationale = reason.strip() or f'Switched "{item.get("title") or stem}" location to Non-Substack (Permanent Notes) via bnleez Press'
+        _append_change_log(rel, dest_rel, rationale, heading="bnleez Press Location Change")
+        return True, dest_rel
+
+    # Switching from Non-Substack (Permanent Notes) -> Substack
+    if not rel.startswith("05_Knowledge_Base/Permanent Notes/"):
+        return False, ""
+    if not src_abs.startswith(real_perm + os.sep):
+        return False, ""
+    stage = str(item.get("stage") or "outline").lower()
+    if stage in ("idea", "outline"):
+        target_dir = os.path.join(SUBSTACK_QUEUE_DIR, "Standalone")
+    else:
+        target_dir = SUBSTACK_DRAFTS_DIR
+    os.makedirs(target_dir, exist_ok=True)
+    base_name = os.path.basename(src_abs)
+    stem, ext = os.path.splitext(base_name)
+    dest = os.path.join(target_dir, base_name)
+    counter = 2
+    while os.path.exists(dest):
+        dest = os.path.join(target_dir, f"{stem} ({counter}){ext}")
+        counter += 1
+    shutil.move(src_abs, dest)
+    dest_rel = _to_portable_path(dest)
+    item["vaultPath"] = dest_rel
+    item["queueGroup"] = _queue_group_for_rel(dest_rel)
+    if str(item.get("id") or "").startswith("vault_"):
+        item["id"] = f"vault_{hashlib.sha1(dest_rel.encode('utf-8')).hexdigest()[:10]}"
+    rationale = reason.strip() or f'Switched "{item.get("title") or stem}" location to Substack via bnleez Press'
+    _append_change_log(rel, dest_rel, rationale, heading="bnleez Press Location Change")
+    return True, dest_rel
+
+
+def _move_item_to_permanent_notes(item: dict[str, Any], reason: str = "") -> tuple[bool, str]:
+    """Non-destructively move a Substack draft into 05_Knowledge_Base/Permanent Notes/."""
+    rel = _to_portable_path(item.get("vaultPath") or "")
+    if not rel or not rel.startswith("03_Outputs/Substack/") or rel.startswith("03_Outputs/Substack/Published/"):
+        return False, ""
+    src_abs = os.path.realpath(_resolve_portable_path(rel))
+    real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
+    real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
+    if (
+        not src_abs.startswith(real_drafts + os.sep)
+        or src_abs.startswith(real_pub + os.sep)
+        or not os.path.isfile(src_abs)
+    ):
+        return False, ""
+
+    _prepare_permanent_note_frontmatter(rel, item)
+
+    os.makedirs(PERMANENT_NOTES_DIR, exist_ok=True)
+    base_name = os.path.basename(src_abs)
+    stem, ext = os.path.splitext(base_name)
+    dest = os.path.join(PERMANENT_NOTES_DIR, base_name)
+    counter = 2
+    while os.path.exists(dest):
+        dest = os.path.join(PERMANENT_NOTES_DIR, f"{stem} ({counter}){ext}")
+        counter += 1
+
+    shutil.move(src_abs, dest)
+    dest_rel = _to_portable_path(dest)
+    rationale = reason.strip() or f'Moved non-Substack keeper "{item.get("title") or stem}" to Permanent Notes via bnleez Press'
+    _append_change_log(rel, dest_rel, rationale, heading="bnleez Press Permanent Note")
+    if item.get("sourcePath"):
+        _sync_upstream_source(item["sourcePath"], "permanent", "")
+    return True, dest_rel
 
 
 def _archive_item_files(item: dict[str, Any], reason: str = "") -> tuple[bool, str]:
@@ -1197,6 +1535,10 @@ def _normalize_and_dedupe_manager(cfg: dict[str, Any]) -> bool:
         if new_sp != old_sp:
             it["sourcePath"] = new_sp
             changed = True
+        norm_loc = _normalize_location(it.get("location"), new_vp, stage=str(it.get("stage") or ""))
+        if it.get("location") != norm_loc:
+            it["location"] = norm_loc
+            changed = True
         if new_vp:
             qg = _queue_group_for_rel(new_vp)
             if it.get("queueGroup") != qg:
@@ -1211,7 +1553,7 @@ def _normalize_and_dedupe_manager(cfg: dict[str, Any]) -> bool:
                 # Merge duplicate from another machine, preserving richer fields
                 existing = seen_by_vault[new_vp]
                 if int(it.get("updatedAt") or 0) > int(existing.get("updatedAt") or 0):
-                    for k in ("title", "subtitle", "stage", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "wordCount", "updatedAt"):
+                    for k in ("title", "subtitle", "stage", "location", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "wordCount", "updatedAt"):
                         if it.get(k):
                             existing[k] = it[k]
                 for dict_k in ("checklist", "spinoffs"):
@@ -1235,6 +1577,50 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
     if not os.path.isdir(SUBSTACK_DRAFTS_DIR):
         return False
     changed = False
+
+    # Reconcile tracked Studio cards whose draft file was manually moved into 05_Knowledge_Base/Permanent Notes/
+    # and refresh metadata for already-tracked Non-Substack cards living in Permanent Notes.
+    if os.path.isdir(PERMANENT_NOTES_DIR):
+        for it in cfg.get("items") or []:
+            vp = _to_portable_path(it.get("vaultPath") or "")
+            if (
+                vp.startswith("03_Outputs/Substack/")
+                and not vp.startswith("03_Outputs/Substack/Published/")
+                and it.get("stage") != "published"
+            ):
+                src_abs = _resolve_portable_path(vp)
+                perm_candidate = os.path.join(PERMANENT_NOTES_DIR, os.path.basename(vp))
+                if src_abs and not os.path.exists(src_abs) and os.path.isfile(perm_candidate):
+                    it["vaultPath"] = _to_portable_path(perm_candidate)
+                    it["location"] = "non-substack"
+                    it["queueGroup"] = "Permanent Notes"
+                    it["ignoreAutoPublish"] = True
+                    changed = True
+                    vp = it["vaultPath"]
+            if vp.startswith("05_Knowledge_Base/Permanent Notes/"):
+                perm_abs = _resolve_portable_path(vp)
+                if perm_abs and os.path.isfile(perm_abs):
+                    try:
+                        with open(perm_abs, encoding="utf-8", errors="ignore") as pf:
+                            raw_p = pf.read(24000)
+                        fm_p, body_p = parse_frontmatter(raw_p)
+                        wc_p = len(body_p.split())
+                        dh_p = _extract_first_heading(body_p)
+                        if it.get("wordCount") != wc_p:
+                            it["wordCount"] = wc_p
+                            changed = True
+                        if dh_p and it.get("docHeading") != dh_p:
+                            it["docHeading"] = dh_p
+                            changed = True
+                        if it.get("location") != "non-substack":
+                            it["location"] = "non-substack"
+                            changed = True
+                        if it.get("queueGroup") != "Permanent Notes":
+                            it["queueGroup"] = "Permanent Notes"
+                            changed = True
+                    except OSError:
+                        pass
+
     by_path = {_to_portable_path(it.get("vaultPath") or ""): it for it in cfg["items"] if it.get("vaultPath")}
 
     for dirpath, dirnames, filenames in os.walk(SUBSTACK_DRAFTS_DIR):
@@ -1276,6 +1662,7 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
             ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags, lenses=_configured_lenses(cfg))
             default_status = "outline" if queue_group != "Active" else "draft"
             stage = _status_to_stage(str(fm.get("status") or default_status))
+            loc_val = _normalize_location(fm.get("location"), rel, fm=fm, stage=stage)
             draft_url = str(fm.get("substack_draft_url") or fm.get("substack_url") or "").strip()
             target_date = str(fm.get("target_date") or "").strip()
             pub_date = str(fm.get("published_date") or fm.get("substack_published_date") or "").strip()[:10]
@@ -1292,6 +1679,7 @@ def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
                     "docHeading": doc_heading,
                     "subtitle": subtitle,
                     "stage": stage,
+                    "location": loc_val,
                     "format": fmt,
                     "pillar": pillar,
                     "section": section,
@@ -1443,7 +1831,7 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
                     existing_paths.add(_to_portable_path(val))
                     existing_paths.add(_resolve_portable_path(val))
 
-            if it.get("stage") == "completed":
+            if it.get("stage") == "completed" or it.get("location") == "non-substack":
                 response_items.append(dict(it))
                 continue
 
@@ -1576,6 +1964,7 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
         "publicationUrl": pub_url,
         "vaultPath": VAULT,
         "stages": STAGES,
+        "locations": LOCATIONS,
         "formats": FORMATS,
         "completedDestinations": COMPLETED_DESTINATIONS,
         "lensLabel": str(cfg.get("lensLabel") or "Editorial Lens").strip() or "Editorial Lens",
@@ -1742,6 +2131,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 cfg = _load_manager()
                 fmt_val = body.get("format") if body.get("format") in FORMATS else "article"
                 stage_val = body.get("stage") if body.get("stage") in STAGES else "idea"
+                loc_val = _normalize_location(body.get("location"), str(body.get("vaultPath") or ""), stage=stage_val)
+                if loc_val == "non-substack" and stage_val == "published":
+                    stage_val = "completed"
                 comp_date = str(body.get("completedDate") or "").strip()[:10]
                 if stage_val == "completed" and not comp_date:
                     comp_date = datetime.date.today().isoformat()
@@ -1750,6 +2142,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "title": title[:160],
                     "subtitle": str(body.get("subtitle") or "").strip()[:240],
                     "stage": stage_val,
+                    "location": loc_val,
                     "format": fmt_val,
                     "pillar": str(body.get("pillar") or "").strip() or _default_pillar_name(cfg),
                     "section": str(body.get("section") or "").strip() or _default_section_name(cfg, fmt_val),
@@ -1767,7 +2160,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "createdAt": datetime.date.today().isoformat(),
                     "updatedAt": int(time.time()),
                 }
-                if stage_val == "completed":
+                if stage_val == "completed" or loc_val == "non-substack":
                     item["ignoreAutoPublish"] = True
                 if create_md and not item["vaultPath"]:
                     if item["stage"] == "idea":
@@ -1798,27 +2191,51 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "Item not found"}, 404)
                     return
                 prev_stage = str(found.get("stage") or "")
-                for key in ("title", "subtitle", "stage", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "checklist", "spinoffs"):
+                prev_location = _normalize_location(found.get("location"), found.get("vaultPath") or "", stage=prev_stage)
+                req_stage = body.get("stage") if ("stage" in body and body.get("stage") in STAGES) else prev_stage
+                req_location = _normalize_location(body.get("location"), found.get("vaultPath") or "", stage=req_stage) if "location" in body else prev_location
+                vp_rel_cur = _to_portable_path(found.get("vaultPath") or "")
+
+                if req_location == "non-substack" and (prev_stage == "published" or vp_rel_cur.startswith("03_Outputs/Substack/Published/")):
+                    self._send_json({"error": "Published Substack posts cannot be moved to Non-Substack"}, 400)
+                    return
+                if req_location == "non-substack" and req_stage == "published":
+                    self._send_json({"error": "Non-Substack items use Completed instead of Published"}, 400)
+                    return
+
+                for key in ("title", "subtitle", "stage", "location", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "checklist", "spinoffs"):
                     if key in body:
                         if key == "stage" and body[key] not in STAGES:
                             continue
-                        if key == "completedDestination":
+                        if key == "location":
+                            found[key] = req_location
+                        elif key == "completedDestination":
                             found[key] = str(body[key] or "").strip()[:120]
                         elif key == "completedDate":
                             found[key] = str(body[key] or "").strip()[:10]
                         else:
                             found[key] = body[key]
+                found["location"] = req_location
                 new_stage = str(found.get("stage") or "")
+                new_location = req_location
                 if prev_stage == "published" and new_stage != "published":
                     found["ignoreAutoPublish"] = True
                 elif new_stage == "published":
                     found.pop("ignoreAutoPublish", None)
                     if not str(found.get("publishedDate") or "").strip():
                         found["publishedDate"] = datetime.date.today().isoformat()
-                elif new_stage == "completed":
+                elif new_stage == "completed" or new_location == "non-substack":
                     found["ignoreAutoPublish"] = True
-                    if not str(found.get("completedDate") or "").strip():
+                    if new_stage == "completed" and not str(found.get("completedDate") or "").strip():
                         found["completedDate"] = datetime.date.today().isoformat()
+                elif prev_location == "non-substack" and new_location == "substack":
+                    found.pop("ignoreAutoPublish", None)
+
+                relocated = False
+                if new_location != prev_location and found.get("vaultPath"):
+                    relocated, _ = _relocate_item_for_location(found, new_location, cfg=cfg)
+                    _BRAIN_CACHE["t"] = 0.0
+
                 found["updatedAt"] = int(time.time())
                 if body.get("createVaultDraft") and not found.get("vaultPath"):
                     found["vaultPath"] = _create_vault_draft(found, cfg=cfg)
@@ -1826,14 +2243,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if found.get("vaultPath"):
                     _update_vault_frontmatter(found["vaultPath"], found)
                 if found.get("sourcePath"):
+                    upstream_stage = "permanent" if new_location == "non-substack" else str(found.get("stage") or "")
                     _sync_upstream_source(
                         found["sourcePath"],
-                        str(found.get("stage") or ""),
-                        str(found.get("substackUrl") or ""),
-                        str(found.get("publishedDate") or ""),
+                        upstream_stage,
+                        "" if new_location == "non-substack" else str(found.get("substackUrl") or ""),
+                        "" if new_location == "non-substack" else str(found.get("publishedDate") or ""),
                     )
                 _save_manager(cfg)
-            self._send_json({"ok": True, "item": found})
+            self._send_json({"ok": True, "item": found, "relocated": relocated})
             return
 
         if path == "/api/items/reconcile":
@@ -1925,6 +2343,40 @@ class StudioHandler(BaseHTTPRequestHandler):
                 _save_manager(cfg)
             _BRAIN_CACHE["t"] = 0.0
             self._send_json({"ok": True, "moved": moved, "archivedPath": archived_path})
+            return
+
+        if path == "/api/items/move-permanent":
+            # Move a non-Substack keeper out of 03_Outputs/Substack/ into 05_Knowledge_Base/Permanent Notes/,
+            # clean Substack-only frontmatter, set substack_status: not-for-substack, log in change-log.md,
+            # back-sync any linked source note, and remove the card from Studio.
+            item_id = str(body.get("id") or "")
+            reason = str(body.get("reason") or "").strip()
+            with _STATE_LOCK:
+                cfg = _load_manager()
+                found = next((x for x in cfg["items"] if x.get("id") == item_id), None)
+                if not found:
+                    self._send_json({"error": "Item not found"}, 404)
+                    return
+                snap = dict(found)
+                vp_rel = _to_portable_path(snap.get("vaultPath") or "")
+                if vp_rel.startswith("03_Outputs/Substack/Published/") or snap.get("stage") == "published":
+                    self._send_json({"error": "Published posts cannot be moved to Permanent Notes"}, 400)
+                    return
+                moved, permanent_path = _move_item_to_permanent_notes(snap, reason=reason)
+                cfg["items"] = [x for x in cfg["items"] if x.get("id") != item_id]
+                moves_list = cfg.setdefault("permanentNoteMoves", [])
+                moves_list.insert(0, {
+                    "id": snap.get("id") or "",
+                    "title": snap.get("title") or "",
+                    "originalVaultPath": snap.get("vaultPath") or "",
+                    "permanentPath": permanent_path,
+                    "sourcePath": snap.get("sourcePath") or "",
+                    "reason": reason,
+                    "movedAt": datetime.date.today().isoformat(),
+                })
+                _save_manager(cfg)
+            _BRAIN_CACHE["t"] = 0.0
+            self._send_json({"ok": True, "moved": moved, "permanentPath": permanent_path})
             return
 
         if path == "/api/brain/dismiss":

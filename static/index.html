@@ -81,6 +81,11 @@
             <option value="video">Video</option>
             <option value="live">Live</option>
           </select>
+          <select id="pipeLocation" class="filter-select" title="Filter by publishing location">
+            <option value="">All Locations</option>
+            <option value="substack">Substack</option>
+            <option value="non-substack">Non-Substack</option>
+          </select>
           <select id="pipeNdaa" class="filter-select">
             <option value="">All Lenses</option>
             <option value="Notice">Notice</option>
@@ -251,16 +256,23 @@
         <span>Subtitle / Hook</span>
         <input type="text" id="newSubtitle" placeholder="One-line reader promise or Substack subtitle" />
       </label>
-      <div class="field-grid-2">
+      <div class="field-grid-3">
         <label class="field">
           <span>Stage</span>
           <select id="newStage">
             <option value="idea">Idea</option>
             <option value="outline">Outline</option>
             <option value="drafting">Drafting / Recording</option>
-            <option value="ready">Ready to Publish</option>
+            <option value="ready">Ready</option>
             <option value="scheduled">Scheduled</option>
-            <option value="completed">Completed (Off-Substack)</option>
+            <option value="completed">Completed</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Location</span>
+          <select id="newLocation">
+            <option value="substack">Substack</option>
+            <option value="non-substack">Non-Substack (Permanent Notes)</option>
           </select>
         </label>
         <label class="field">
@@ -313,7 +325,7 @@
       </label>
       <label class="checkbox-field">
         <input type="checkbox" id="newCreateVaultDraft" checked />
-        <span>Also create a structured Markdown draft in <code>03_Outputs/Substack/</code> with YAML frontmatter</span>
+        <span id="newCreateVaultLabel">Also create a structured Markdown draft in <code>03_Outputs/Substack/</code> with YAML frontmatter</span>
       </label>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="btnCancelModal">Cancel</button>

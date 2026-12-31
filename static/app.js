@@ -82,6 +82,24 @@
     completed: { label: "Completed", dot: "#89dceb" },
   };
 
+  function itemLocation(it) {
+    if (it?.location === "non-substack") return "non-substack";
+    if (String(it?.vaultPath || "").startsWith("05_Knowledge_Base/Permanent Notes/")) return "non-substack";
+    return "substack";
+  }
+
+  function locationLabel(loc) {
+    return loc === "non-substack" ? "Non-Substack" : "Substack";
+  }
+
+  function renderLocationPill(it) {
+    const loc = itemLocation(it);
+    if (loc === "non-substack") {
+      return `<span class="pill pill-loc-non-substack" title="Stored in 05_Knowledge_Base/Permanent Notes/">Non-Substack</span>`;
+    }
+    return `<span class="pill pill-loc-substack" title="Substack publishing pipeline">Substack</span>`;
+  }
+
   const CHECKLISTS = {
     article: [
       "Title & Substack subtitle sharpened",
@@ -661,7 +679,7 @@
     if (scope === "published") {
       return { search: "#pubSearch", pillar: "#pubPillar", section: "#pubSection", format: "#pubFormat" };
     }
-    return { search: "#pipeSearch", pillar: "#pipePillar", section: "#pipeSection", format: "#pipeFormat", ndaa: "#pipeNdaa" };
+    return { search: "#pipeSearch", pillar: "#pipePillar", section: "#pipeSection", format: "#pipeFormat", location: "#pipeLocation", ndaa: "#pipeNdaa" };
   }
 
   function renderScopeView(scope) {
@@ -1136,6 +1154,7 @@
     const fPillar = $("#pipePillar").value;
     const fSection = $("#pipeSection").value;
     const fFormat = $("#pipeFormat").value;
+    const fLocation = $("#pipeLocation")?.value || "";
     const fNdaa = $("#pipeNdaa").value;
 
     // Optional live Substack drafts strip
@@ -1162,9 +1181,10 @@
       if (fPillar && it.pillar !== fPillar) return false;
       if (fSection && it.section !== fSection) return false;
       if (fFormat && it.format !== fFormat) return false;
+      if (fLocation && itemLocation(it) !== fLocation) return false;
       if (fNdaa && it.ndaa !== fNdaa) return false;
       if (q) {
-        const hay = `${it.title} ${it.subtitle} ${it.notes} ${it.pillar} ${it.section} ${it.completedDestination || ""}`.toLowerCase();
+        const hay = `${it.title} ${it.subtitle} ${it.notes} ${it.pillar} ${it.section} ${itemLocation(it)} ${it.completedDestination || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (!matchesAdvancedFilters("pipeline", it)) return false;
@@ -1173,14 +1193,16 @@
 
     renderGeminiUiForScope("pipeline");
 
-    const filteredPub = (state.published || []).filter((p) => {
-      if (fPillar && p.pillar !== fPillar) return false;
-      if (fSection && p.section !== fSection) return false;
-      if (fFormat && p.format !== fFormat) return false;
-      if (fNdaa && p.ndaa !== fNdaa) return false;
-      if (q && !`${p.title} ${p.subtitle} ${p.pillar} ${p.section}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
+    const filteredPub = fLocation === "non-substack"
+      ? []
+      : (state.published || []).filter((p) => {
+        if (fPillar && p.pillar !== fPillar) return false;
+        if (fSection && p.section !== fSection) return false;
+        if (fFormat && p.format !== fFormat) return false;
+        if (fNdaa && p.ndaa !== fNdaa) return false;
+        if (q && !`${p.title} ${p.subtitle} ${p.pillar} ${p.section}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
 
     const workspace = $("#studioWorkspace");
     const board = $("#kanbanBoard");
@@ -1319,12 +1341,13 @@
       const plannedHtml = wkItems.map((it) => {
         const pCol = pillarColor(it.pillar);
         const stMeta = STAGE_META[it.stage] || { label: it.stage, dot: "#89b4fa" };
+        const isNonSub = itemLocation(it) === "non-substack";
         const linkedUrl = validWebUrl(it.substackUrl);
-        const openUrl = linkedUrl || substackComposeUrl(it.format);
-        const mp = it.matchedPublished;
+        const mp = isNonSub ? null : it.matchedPublished;
         return `<article class="anchor-card" draggable="true" data-id="${esc(it.id)}" style="border-left-color:${esc(pCol)};">
           <div class="anchor-card-top">
             <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+            ${renderLocationPill(it)}
             ${mp
               ? `<span class="pill pill-live-match" title="Detected live on Substack (${esc(mp.reason || "match")})">Live · ${esc(shortDate(mp.date) || "Match")}</span>`
               : `<span class="pill pill-neutral" style="color:${esc(stMeta.dot)};border-color:${esc(stMeta.dot)}44;">${esc(stMeta.label)}</span>`}
@@ -1336,13 +1359,13 @@
             ${it.ndaa ? `<span>· ${esc(it.ndaa)}</span>` : ""}
           </div>
           ${geminiReasonPill("pipeline", it.id)}
-          ${renderSpinoffPills(it)}
+          ${isNonSub ? "" : renderSpinoffPills(it)}
           <div class="card-footer">
-            <span>${it.vaultPath ? "📄 Vault" : "💡 Draft"}${it.wordCount ? ` · ${it.wordCount}w` : ""}</span>
+            <span>${it.vaultPath ? (isNonSub ? "📘 Permanent" : "📄 Vault") : "💡 Draft"}${it.wordCount ? ` · ${it.wordCount}w` : ""}</span>
             <div style="display:flex;gap:4px;">
               ${mp ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published on Substack">Publish ✓</button>` : ""}
-              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
-              <button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="Copy formatted HTML draft &amp; open Substack">Substack ↗</button>
+              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open note in Write">Write ↗</button>` : ""}
+              ${isNonSub ? "" : `<button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="Copy formatted HTML draft &amp; open Substack">Substack ↗</button>`}
             </div>
           </div>
         </article>`;
@@ -1437,38 +1460,44 @@
 
       const rowsHtml = bItems.map((it) => {
         const pCol = pillarColor(it.pillar);
+        const isNonSub = itemLocation(it) === "non-substack";
         const linkedUrl = validWebUrl(it.substackUrl);
-        const openUrl = linkedUrl || substackComposeUrl(it.format);
 
         let nextBtn = "";
         if (b.id === "next") {
           nextBtn = `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="drafting" title="Move to Active Draft">Start →</button>`;
         } else if (b.id === "active") {
-          nextBtn = `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="scheduled" title="Move to Scheduled">Schedule →</button>`;
+          nextBtn = isNonSub
+            ? `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="completed" title="Mark Completed">Done ✓</button>`
+            : `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="scheduled" title="Move to Scheduled">Schedule →</button>`;
         } else if (b.id === "scheduled") {
-          nextBtn = `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="published" title="Mark as Published">Ship ✓</button>`;
+          nextBtn = isNonSub
+            ? `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="completed" title="Mark Completed">Done ✓</button>`
+            : `<button type="button" class="card-mini-btn card-mini-btn-accent" data-advance="${esc(it.id)}" data-next="published" title="Mark as Published">Ship ✓</button>`;
         }
 
+        const showQueueGroup = it.queueGroup && it.queueGroup !== "Active" && it.queueGroup !== "Permanent Notes";
         return `<article class="queue-row" draggable="true" data-id="${esc(it.id)}" style="border-left-color:${esc(pCol)};">
           <div class="queue-row-main">
             <div class="queue-row-head">
               <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+              ${renderLocationPill(it)}
               <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(it.pillar)}</span>
               ${it.ndaa ? `<span class="pill pill-ndaa">${esc(it.ndaa)}</span>` : ""}
-              ${it.queueGroup && it.queueGroup !== "Active" ? `<span class="pill pill-neutral" title="Staged in ${esc(it.vaultPath || "")}">${esc(it.queueGroup)}</span>` : ""}
+              ${showQueueGroup ? `<span class="pill pill-neutral" title="Staged in ${esc(it.vaultPath || "")}">${esc(it.queueGroup)}</span>` : ""}
               ${it.stage === "ready" ? `<span class="pill" style="background:var(--warn-soft);color:var(--warn);">Ready</span>` : ""}
-              ${it.matchedPublished ? `<span class="pill pill-live-match" title="Live post detected on Substack (${esc(it.matchedPublished.reason || "match")})">Live on Substack${it.matchedPublished.date ? ` · ${esc(shortDate(it.matchedPublished.date))}` : ""} ✓</span>` : ""}
+              ${!isNonSub && it.matchedPublished ? `<span class="pill pill-live-match" title="Live post detected on Substack (${esc(it.matchedPublished.reason || "match")})">Live on Substack${it.matchedPublished.date ? ` · ${esc(shortDate(it.matchedPublished.date))}` : ""} ✓</span>` : ""}
               ${geminiReasonPill("pipeline", it.id)}
             </div>
             <div class="queue-row-title">${esc(it.title)}</div>
-            ${renderSpinoffPills(it)}
+            ${isNonSub ? "" : renderSpinoffPills(it)}
           </div>
           <div class="queue-row-actions">
-            <input type="date" class="queue-date-input" data-date-input="${esc(it.id)}" value="${esc(it.targetDate || "")}" title="Target publish date" />
+            <input type="date" class="queue-date-input" data-date-input="${esc(it.id)}" value="${esc(it.targetDate || "")}" title="Target date" />
             <div style="display:flex;gap:4px;align-items:center;">
-              ${it.matchedPublished ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published & link live Substack URL">Mark Published ✓</button>` : ""}
-              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open draft in Write">Write ↗</button>` : ""}
-              <button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="Copy formatted HTML draft &amp; open Substack">Substack ↗</button>
+              ${!isNonSub && it.matchedPublished ? `<button type="button" class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published & link live Substack URL">Mark Published ✓</button>` : ""}
+              ${it.vaultPath ? `<button type="button" class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open note in Write">Write ↗</button>` : ""}
+              ${isNonSub ? "" : `<button type="button" class="card-mini-btn ${linkedUrl ? "card-mini-btn-accent" : ""}" data-handoff-id="${esc(it.id)}" title="Copy formatted HTML draft &amp; open Substack">Substack ↗</button>`}
               ${nextBtn}
             </div>
           </div>
@@ -1539,10 +1568,11 @@
       const pCol = pillarColor(it.pillar);
       const compDate = completedDateOf(it);
       const dest = (it.completedDestination || "").trim();
-      const reopenStage = String(it.vaultPath || "").startsWith("03_Outputs/Substack/Queue/") ? "outline" : "drafting";
+      const reopenStage = (itemLocation(it) === "non-substack" || String(it.vaultPath || "").startsWith("03_Outputs/Substack/Queue/")) ? "outline" : "drafting";
       return `<article class="completed-shelf-card" data-id="${esc(it.id)}">
         <div class="queue-row-head">
-          <span class="pill pill-completed" title="Completed off-Substack (file kept in vault)">✓ Completed${compDate ? ` · ${esc(shortDate(compDate))}` : ""}</span>
+          <span class="pill pill-completed" title="Completed item (file kept in vault)">✓ Completed${compDate ? ` · ${esc(shortDate(compDate))}` : ""}</span>
+          ${renderLocationPill(it)}
           ${dest ? `<span class="pill pill-destination" title="Outcome / Destination">${esc(dest)}</span>` : ""}
           <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
           <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(it.pillar)}</span>
@@ -1729,21 +1759,24 @@
 
       const cardsHtml = colItems.map((it) => {
         const pCol = pillarColor(it.pillar);
+        const isNonSub = itemLocation(it) === "non-substack";
         const nextStageIdx = state.stages.indexOf(st) + 1;
-        const nextStage = (st === "published" || st === "completed")
+        let nextStage = (st === "published" || st === "completed")
           ? null
           : (nextStageIdx < state.stages.length ? state.stages[nextStageIdx] : null);
+        if (isNonSub && nextStage === "published") nextStage = "completed";
         const linkedUrl = liveUrlOf(it);
         const openUrl = linkedUrl || substackComposeUrl(it.format);
         const pubDate = publishedDateOf(it);
         const compDate = completedDateOf(it);
-        const mp = it.matchedPublished;
+        const mp = isNonSub ? null : it.matchedPublished;
         const openTitle = st === "published" && linkedUrl
           ? `Open live ${it.format || "post"} on Substack (${linkedUrl})`
           : `Copy formatted HTML ${it.format || "draft"} & open Substack`;
         return `<article class="card" draggable="true" data-id="${esc(it.id)}">
           <div class="card-top">
             <span class="pill pill-format-${esc(it.format || "article")}">${esc(it.format || "article")}</span>
+            ${renderLocationPill(it)}
             ${st === "published"
               ? `<span class="pill pill-published">✓ Published${pubDate ? ` · ${esc(shortDate(pubDate))}` : ""}</span>`
               : (st === "completed"
@@ -1757,14 +1790,14 @@
           <div class="card-tags">
             ${st === "completed" && it.completedDestination ? `<span class="pill pill-destination">${esc(it.completedDestination)}</span>` : ""}
             <span class="pill pill-neutral" style="border-color:${esc(pCol)}44;color:${esc(pCol)}">${esc(it.pillar)}</span>
-            <span class="pill pill-neutral">${esc(it.section)}</span>
+            ${isNonSub ? "" : `<span class="pill pill-neutral">${esc(it.section)}</span>`}
             ${geminiReasonPill("pipeline", it.id)}
           </div>
           <div class="card-footer">
-            <span>${it.vaultPath ? "📄 Vault" : "💡 Card"}${it.wordCount ? ` · ${it.wordCount}w` : ""}${st === "published" ? (pubDate ? ` · ${shortDate(pubDate)}` : "") : (st === "completed" ? (compDate ? ` · ${shortDate(compDate)}` : "") : (it.targetDate ? ` · ${shortDate(it.targetDate)}` : ""))}</span>
+            <span>${it.vaultPath ? (isNonSub ? "📘 Permanent" : "📄 Vault") : "💡 Card"}${it.wordCount ? ` · ${it.wordCount}w` : ""}${st === "published" ? (pubDate ? ` · ${shortDate(pubDate)}` : "") : (st === "completed" ? (compDate ? ` · ${shortDate(compDate)}` : "") : (it.targetDate ? ` · ${shortDate(it.targetDate)}` : ""))}</span>
             <div style="display:flex;gap:4px;">
               ${mp ? `<button class="card-mini-btn card-mini-btn-ok" data-reconcile-card="${esc(it.id)}" title="Mark Published on Substack">Publish ✓</button>` : ""}
-              ${st === "completed"
+              ${(st === "completed" || isNonSub)
                 ? (it.vaultPath ? `<button class="card-mini-btn" data-open-vault="${esc(it.vaultPath)}" title="Open file in Write">Write ↗</button>` : "")
                 : (st === "published" && linkedUrl
                   ? `<button class="card-mini-btn card-mini-btn-ok" data-open-url="${esc(openUrl)}" title="${esc(openTitle)}">Live ↗</button>`
@@ -1914,7 +1947,7 @@
     $("#brainBanner").innerHTML = `
       <div>
         <div style="font-weight:700;font-size:13.5px;margin-bottom:3px;">Open Brain Idea Engine · <code>${esc(vaultLabel)}</code></div>
-        <div class="muted" style="font-size:12px;">Scanned <strong>${brain.scanned || 0}</strong> active notes across Quick Captures, Concepts &amp; Themes, Podcast Prep, Projects, and Permanent Notes.</div>
+        <div class="muted" style="font-size:12px;">Scanned <strong>${brain.scanned || 0}</strong> active notes across Quick Captures, Concepts &amp; Themes, Podcast Prep, and Projects (Permanent Notes excluded unless opted in).</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <span class="muted" style="font-size:11px;font-weight:700;">NEEDS LOVE NEXT:</span>
@@ -2387,19 +2420,29 @@
     const it = (state.items || []).find((x) => x.id === itemId);
     if (!it) return;
     activeDrawerId = itemId;
+    const initLoc = itemLocation(it);
 
-    $("#drawerEyebrow").textContent = `${(it.format || "article").toUpperCase()} · ${(STAGE_META[it.stage]?.label || it.stage).toUpperCase()}`;
+    $("#drawerEyebrow").textContent = `${(it.format || "article").toUpperCase()} · ${(STAGE_META[it.stage]?.label || it.stage).toUpperCase()} · ${locationLabel(initLoc).toUpperCase()}`;
     $("#drawerHeading").textContent = it.title;
 
     const pOpts = (state.pillars || []).map((p) => `<option value="${esc(p.name)}" ${p.name === it.pillar ? "selected" : ""}>${esc(p.name)}</option>`).join("");
     const sOpts = (state.sections || []).map((s) => `<option value="${esc(s.name)}" ${s.name === it.section ? "selected" : ""}>${esc(s.name)}</option>`).join("");
     const stOpts = state.stages.map((st) => {
-      const lbl = st === "completed" ? "Completed (Off-Substack)" : (STAGE_META[st]?.label || st);
-      return `<option value="${esc(st)}" ${st === it.stage ? "selected" : ""}>${esc(lbl)}</option>`;
+      const lbl = STAGE_META[st]?.label || st;
+      const disabledAttr = (initLoc === "non-substack" && st === "published") ? "disabled" : "";
+      return `<option value="${esc(st)}" ${st === it.stage ? "selected" : ""} ${disabledAttr}>${esc(lbl)}</option>`;
+    }).join("");
+    const locLockedSubstack = it.stage === "published" || String(it.vaultPath || "").startsWith("03_Outputs/Substack/Published/");
+    const locOpts = [
+      { value: "substack", label: "Substack" },
+      { value: "non-substack", label: "Non-Substack (Permanent Notes)" },
+    ].map((opt) => {
+      const dis = (locLockedSubstack && opt.value === "non-substack") ? "disabled" : "";
+      return `<option value="${esc(opt.value)}" ${opt.value === initLoc ? "selected" : ""} ${dis}>${esc(opt.label)}</option>`;
     }).join("");
     const fOpts = state.formats.map((f) => `<option value="${esc(f)}" ${f === it.format ? "selected" : ""}>${esc(f)}</option>`).join("");
     const nOpts = `<option value="">None</option>` + state.ndaaStages.map((n) => `<option value="${esc(n)}" ${n === it.ndaa ? "selected" : ""}>${esc(n)}</option>`).join("");
-    const destPresets = state.completedDestinations || ["Shared Directly", "Classroom", "Website", "Internal Reference", "Book / Manuscript", "Private Archive"];
+    const destPresets = state.completedDestinations || ["Permanent Note", "Shared Directly", "Classroom", "Website", "Internal Reference", "Book / Manuscript", "Private Archive"];
 
     const checks = CHECKLISTS[it.format || "article"] || CHECKLISTS.article;
     const savedChecks = it.checklist || {};
@@ -2458,6 +2501,13 @@
     ).join("");
     const destDatalistHtml = `<datalist id="completedDestList">${destPresets.map((d) => `<option value="${esc(d)}"></option>`).join("")}</datalist>`;
 
+    const canMoveToPermanent = Boolean(
+      it.vaultPath
+      && String(it.vaultPath).startsWith("03_Outputs/Substack/")
+      && !String(it.vaultPath).startsWith("03_Outputs/Substack/Published/")
+      && it.stage !== "published"
+    );
+
     $("#drawerBody").innerHTML = `
       ${drawerStatusBanner}
       <label class="field">
@@ -2468,10 +2518,12 @@
         <span>Subtitle / Hook</span>
         <input type="text" id="drSubtitle" value="${esc(it.subtitle || "")}" />
       </label>
-      <div class="field-grid-2">
+      <div class="field-grid-3">
         <label class="field"><span>Stage</span><select id="drStage">${stOpts}</select></label>
+        <label class="field"><span>Location</span><select id="drLocation">${locOpts}</select></label>
         <label class="field"><span>Format</span><select id="drFormat">${fOpts}</select></label>
       </div>
+      <div class="location-sync-hint hidden" id="drLocationHint"></div>
       <div class="completed-outcome-box ${it.stage === "completed" ? "" : "hidden"}" id="drCompletedFields">
         <div class="field-grid-2">
           <label class="field">
@@ -2530,7 +2582,10 @@
             ? `<button class="btn btn-primary btn-sm" id="btnDrMarkMatchedPublished" title="Live post found: ${esc(it.matchedPublished.url)}">Mark Published (Live Match) ✓</button>`
             : ""}
           ${it.stage !== "completed" && it.stage !== "published"
-            ? `<button type="button" class="btn btn-done btn-sm" id="btnDrMarkCompleted" title="Mark this file as finished without publishing to Substack (keeps file in place, clears active queue)">✓ Mark Completed (Off-Substack)</button>`
+            ? `<button type="button" class="btn btn-done btn-sm" id="btnDrMarkCompleted" title="Mark this item as completed without publishing to Substack">✓ Mark Completed</button>`
+            : ""}
+          ${canMoveToPermanent
+            ? `<button type="button" class="btn btn-perm btn-sm" id="btnDrMovePermanent" title="Move out of Substack drafts to 05_Knowledge_Base/Permanent Notes/ and remove from Studio tracking">Move to Permanent Notes &amp; Untrack</button>`
             : ""}
           <button type="button" class="btn btn-primary btn-sm" id="btnDrHandoffSubstack" title="Copy formatted HTML draft (frontmatter stripped) to clipboard and open Substack — press Ctrl+V to populate">
             ${it.stage === "published" && isLivePublishedUrl(it.substackUrl)
@@ -2567,11 +2622,33 @@
       const urlVal = validWebUrl($("#drUrl").value);
       const fmtLabel = formatLabel($("#drFormat").value);
       const stageVal = $("#drStage").value;
+      const locVal = $("#drLocation")?.value || initLoc;
       const openUrlBtn = $("#btnDrOpenUrl");
       const handoffBtn = $("#btnDrHandoffSubstack");
       const compBox = $("#drCompletedFields");
+      const locHint = $("#drLocationHint");
+      const pubOpt = $("#drStage")?.querySelector('option[value="published"]');
+
+      if (pubOpt) {
+        pubOpt.disabled = locVal === "non-substack";
+        if (locVal === "non-substack" && stageVal === "published") {
+          $("#drStage").value = "completed";
+        }
+      }
+      const effStage = $("#drStage").value;
+      if (locHint) {
+        if (locVal !== initLoc && it.vaultPath) {
+          locHint.classList.remove("hidden");
+          locHint.textContent = locVal === "non-substack"
+            ? "Saving will move the .md file to 05_Knowledge_Base/Permanent Notes/ and set substack_status: not-for-substack (card stays tracked in Studio)."
+            : "Saving will move the .md file back to 03_Outputs/Substack/ for Substack publishing.";
+        } else {
+          locHint.classList.add("hidden");
+          locHint.textContent = "";
+        }
+      }
       if (compBox) {
-        const isComp = stageVal === "completed";
+        const isComp = effStage === "completed";
         compBox.classList.toggle("hidden", !isComp);
         if (isComp && $("#drCompletedDate") && !$("#drCompletedDate").value) {
           $("#drCompletedDate").value = isoLocalDate(new Date());
@@ -2584,7 +2661,8 @@
         openUrlBtn.title = urlVal ? `Open in default browser: ${urlVal}` : "Paste a Substack URL to open directly";
       }
       if (handoffBtn) {
-        if (stageVal === "published" && isLivePublishedUrl(urlVal)) {
+        handoffBtn.classList.toggle("hidden", locVal === "non-substack");
+        if (effStage === "published" && isLivePublishedUrl(urlVal)) {
           handoffBtn.textContent = `Open Live ${fmtLabel} on Substack ↗`;
           handoffBtn.title = `Open live post on Substack (${urlVal})`;
         } else if (urlVal) {
@@ -2613,11 +2691,13 @@
       $("#drawerBody").querySelectorAll(".dr-spinoff").forEach((c) => {
         if (c.checked) spinoffs[c.dataset.skey] = true;
       });
-      await apiPost("/api/items/update", {
+      const chosenLoc = $("#drLocation")?.value || initLoc;
+      const res = await apiPost("/api/items/update", {
         id: itemId,
         title: $("#drTitle").value.trim() || it.title,
         subtitle: $("#drSubtitle").value.trim(),
         stage: $("#drStage").value,
+        location: chosenLoc,
         format: $("#drFormat").value,
         pillar: $("#drPillar").value,
         section: $("#drSection").value,
@@ -2632,13 +2712,24 @@
         spinoffs,
         ...extra,
       });
-      showToast("Saved changes");
+      if (res.item?.id && res.item.id !== itemId) {
+        itemId = res.item.id;
+        activeDrawerId = res.item.id;
+      }
+      if (res.relocated) {
+        showToast(chosenLoc === "non-substack"
+          ? "Saved & moved file to 05_Knowledge_Base/Permanent Notes/"
+          : "Saved & moved file to 03_Outputs/Substack/");
+      } else {
+        showToast("Saved changes");
+      }
       await refreshState(false);
     };
 
     $("#drUrl").addEventListener("input", syncDrawerUrlControls);
     $("#drFormat").addEventListener("change", syncDrawerUrlControls);
     $("#drStage").addEventListener("change", syncDrawerUrlControls);
+    $("#drLocation")?.addEventListener("change", syncDrawerUrlControls);
     $("#drCompletedDest")?.addEventListener("input", syncDestChipHighlight);
     $("#drDestChips")?.querySelectorAll("[data-dest-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2683,6 +2774,28 @@
         await refreshState(false);
       } catch {
         showToast("Could not archive draft");
+      }
+    });
+    $("#btnDrMovePermanent")?.addEventListener("click", async () => {
+      const ok = window.confirm(
+        `Move "${it.title}" to Permanent Notes?\n\n` +
+        "This will:\n" +
+        "• Set type: permanent, status: active, and substack_status: not-for-substack in YAML frontmatter\n" +
+        "• Strip Substack-draft-only metadata and auto-tags\n" +
+        "• Move the file to 05_Knowledge_Base/Permanent Notes/\n" +
+        "• Log the move in 00_Context/change-log.md\n" +
+        "• Back-sync substack_status: not-for-substack to any linked source note\n" +
+        "• Remove the card from bnleez Press Studio\n\n" +
+        "No files are deleted."
+      );
+      if (!ok) return;
+      try {
+        const res = await apiPost("/api/items/move-permanent", { id: itemId });
+        showToast(res.moved ? "Moved to 05_Knowledge_Base/Permanent Notes/" : "Removed from bnleez Press Studio");
+        closeDrawer();
+        await refreshState(false);
+      } catch {
+        showToast("Could not move note to Permanent Notes");
       }
     });
     $("#btnDrHandoffSubstack")?.addEventListener("click", () => {
@@ -2735,7 +2848,7 @@
       closeDrawer();
     });
     $("#btnDrReopen")?.addEventListener("click", async () => {
-      const targetStage = String(it.vaultPath || "").startsWith("03_Outputs/Substack/Queue/") ? "outline" : "drafting";
+      const targetStage = (itemLocation(it) === "non-substack" || String(it.vaultPath || "").startsWith("03_Outputs/Substack/Queue/")) ? "outline" : "drafting";
       $("#drStage").value = targetStage;
       await collectAndSave({ stage: targetStage });
       showToast(`Reopened to ${STAGE_META[targetStage]?.label || targetStage}`);
@@ -2792,6 +2905,14 @@
     $("#newCreateVaultDraft").checked = true;
     if (preset.targetDate) $("#newTargetDate").value = preset.targetDate;
     if (preset.stage) $("#newStage").value = preset.stage;
+    if (preset.location && $("#newLocation")) $("#newLocation").value = preset.location;
+    const lbl = $("#newCreateVaultLabel");
+    if (lbl) {
+      const loc = $("#newLocation")?.value || "substack";
+      lbl.innerHTML = loc === "non-substack"
+        ? 'Also create a Permanent Note in <code>05_Knowledge_Base/Permanent Notes/</code> with YAML frontmatter'
+        : 'Also create a structured Markdown draft in <code>03_Outputs/Substack/</code> with YAML frontmatter';
+    }
     const btn = $("#btnNewOpenUrl");
     if (btn) {
       btn.disabled = true;
@@ -2905,7 +3026,7 @@
   document.addEventListener("click", () => $("#substackDropdown").classList.add("hidden"));
 
   // Filters
-  ["#pipeSearch", "#pipePillar", "#pipeSection", "#pipeFormat", "#pipeNdaa"].forEach((id) => {
+  ["#pipeSearch", "#pipePillar", "#pipeSection", "#pipeFormat", "#pipeLocation", "#pipeNdaa"].forEach((id) => {
     $(id).addEventListener("input", renderPipeline);
     $(id).addEventListener("change", renderPipeline);
   });
@@ -2975,13 +3096,25 @@
     if (u) openExternal(u);
   });
 
+  const syncNewLocationLabel = () => {
+    const lbl = $("#newCreateVaultLabel");
+    if (!lbl) return;
+    const loc = $("#newLocation")?.value || "substack";
+    lbl.innerHTML = loc === "non-substack"
+      ? 'Also create a Permanent Note in <code>05_Knowledge_Base/Permanent Notes/</code> with YAML frontmatter'
+      : 'Also create a structured Markdown draft in <code>03_Outputs/Substack/</code> with YAML frontmatter';
+  };
+  $("#newLocation")?.addEventListener("change", syncNewLocationLabel);
+
   $("#newItemForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      const newLoc = $("#newLocation")?.value || "substack";
       const res = await apiPost("/api/items", {
         title: $("#newTitle").value.trim(),
         subtitle: $("#newSubtitle").value.trim(),
         stage: $("#newStage").value,
+        location: newLoc,
         format: $("#newFormat").value,
         pillar: $("#newPillar").value,
         section: $("#newSection").value,
@@ -2992,7 +3125,8 @@
         createVaultDraft: $("#newCreateVaultDraft").checked,
       });
       closeModals();
-      showToast($("#newCreateVaultDraft").checked ? "Created draft in 03_Outputs/Substack/" : "Added to pipeline");
+      const destLabel = newLoc === "non-substack" ? "05_Knowledge_Base/Permanent Notes/" : "03_Outputs/Substack/";
+      showToast($("#newCreateVaultDraft").checked ? `Created note in ${destLabel}` : "Added to pipeline");
       await refreshState(false);
       if (res.item?.id) openDrawer(res.item.id);
     } catch {

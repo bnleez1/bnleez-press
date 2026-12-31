@@ -118,7 +118,8 @@ Substack Website (Live Post)           ──▶ Automatically detected on next 
 | `99_System/Publishing/publication-manager.json` | Canonical tracker state (items, pillars, sections, published tags, Gemini preferences, custom filter presets). Written atomically. |
 | `99_System/Publishing/syndication.json` | LinkedIn and X share dates for published posts. |
 | `04_Archive/Retired_Substack_Drafts/` | Destination for drafts retired via **Archive / Retire**. Never scanned back into active drafts. |
-| `00_Context/change-log.md` | Append-only audit log updated automatically whenever a draft is archived/retired. |
+| `05_Knowledge_Base/Permanent Notes/` | Standard home for `Non-Substack` notes. Switching an item's **Location** to `Non-Substack` moves its `.md` file here automatically while keeping its Stage tracked in Studio. Excluded from Open Brain Ideas by default (opt-in only via `publish: true` or `substack_status: idea/outline/draft/ready`). |
+| `00_Context/change-log.md` | Append-only audit log updated automatically whenever a draft is archived/retired or moved to Permanent Notes. |
 
 > **Important:** The "Active Desk" is the **top level** of `03_Outputs/Substack/` (files sitting directly inside `03_Outputs/Substack/`, outside `Queue/`, `Published/`, `About/`, and `Archive/`).
 
@@ -192,7 +193,7 @@ Continuously scans your Markdown vault (read-only) to surface untapped writing i
   - `02_Creation/Podcast_Prep/`
   - `02_Creation/Concepts_&_Themes/` (respecting `publish` and `destinations` frontmatter)
   - `02_Creation/Projects/`
-  - `05_Knowledge_Base/Permanent Notes/`
+  - `05_Knowledge_Base/Permanent Notes/` *(opt-in only: excluded by default as your standard home for non-Substack keepers; only surfaced if frontmatter explicitly sets `publish: true` or `substack_status: idea|outline|draft|ready`)*
   - Optional extra folders configured via `extraScanDirs` in `publication-manager.json` or `BNLEEZ_PRESS_EXTRA_DIRS`.
   - Optional curated seeds JSON via `BNLEEZ_PRESS_TOPICS`.
 - **Smart Scoring:** Automatically ranks notes by recency, word count richness, readiness (`substack_status`), and editorial gap balancing—boosting ideas that fill your **underserved pillars and formats** (shown in the `NEEDS LOVE NEXT` banner).
@@ -232,7 +233,9 @@ Click any card in Calendar, Queue, Kanban, or the Published shelf to open the sl
 - **Live Status Banner (Top):**
   - If `published`: Emerald banner showing **`✓ Published on Substack · <date>`** (plus auto-sync match reason if auto-reconciled) and **`Open Live Post ↗`**.
   - If unpublished with a fuzzy live match: Emerald **`✦ Live Post Detected on Substack`** banner with **`View Live ↗`** and 1-click **`Mark Published ✓`**.
-- **Metadata Fields:** Title, Subtitle/Hook, Stage, Format, Pillar, Section, Editorial Lens, **Target Date**, **Published Date**, Substack URL (with live `Open ↗` button), and Working Outline & Notes.
+- **Metadata Fields:** Title, Subtitle/Hook, **Stage** (writing status: `Ideas`, `Outline`, `Drafting`, `Ready`, `Scheduled`, `Published`, `Completed`), **Location** (`Substack` ↔ `Non-Substack (Permanent Notes)`), Format, Pillar, Section, Editorial Lens, **Target Date**, **Published Date**, Substack URL (with live `Open ↗` button), and Working Outline & Notes.
+  - **Automatic Location Sync:** Changing **Location** to `Non-Substack (Permanent Notes)` automatically moves the `.md` file to `05_Knowledge_Base/Permanent Notes/`, updates frontmatter (`type: permanent`, `location: non-substack`, `substack_status: not-for-substack`), suppresses Substack auto-publish matching, back-syncs the source note, and keeps the card tracked in Studio so you can still manage its Stage. Switching back to `Substack` moves the file back to `03_Outputs/Substack/`.
+  - **Toolbar Location Filter:** Filter Studio views (`Calendar`, `Queue`, `Kanban`) by `All Locations`, `Substack`, or `Non-Substack` (also saved in filter presets).
 - **Anchor Pack Spin-Offs:** Checkboxes for `Note`, `Podcast`, `Video`, and `Syndicated`.
 - **Format-Specific Pre-Publish Checklists:** Tailored checklists automatically adapt to `article`, `note`, `podcast`, `video`, or `live`.
 - **Vault & Substack Actions:**
@@ -240,6 +243,8 @@ Click any card in Calendar, Queue, Kanban, or the Published shelf to open the sl
   - **`Move to Active Desk →`** (shown for drafts inside `Queue/`—moves the file up to `03_Outputs/Substack/` and promotes `idea`/`outline` → `drafting`).
   - **`+ Compile Draft from Source`** / **`+ Create Vault Draft .md`** (for cards without a vault draft yet).
   - **`Open Source Seed ↗`** (when linked to an upstream vault note).
+  - **`✓ Mark Completed (Off-Substack)`** — Marks the draft `status: completed` / `substack_status: skipped` while keeping the file in place inside `03_Outputs/Substack/` and clearing it from the Active Queue.
+  - **`Move to Permanent Notes →`** (shown for unpublished drafts inside `03_Outputs/Substack/`, excluding `Published/`): Converts frontmatter to `type: permanent`, `status: active`, `substack_status: not-for-substack` (stripping Substack-only keys and auto-tags), moves the file non-destructively to `05_Knowledge_Base/Permanent Notes/`, logs the move in `00_Context/change-log.md`, back-syncs `substack_status: not-for-substack` to any linked source note, and removes the card from Studio. If you move a draft into `05_Knowledge_Base/Permanent Notes/` manually, the stale Studio card is automatically pruned on the next sync.
   - **`Copy Rich <Format> & Open Substack ↗`** (replaces the separate copy/compose buttons with a single primary read-only handoff: strips YAML frontmatter, cleans Obsidian wikilinks and callouts, converts Markdown to formatted `text/html` + `text/plain` on your clipboard so one `Ctrl+V` pastes headings, bold/italic, links, lists, and blockquotes cleanly, and opens Substack's native composer or existing draft; switches automatically to **`Open Live <Format> on Substack ↗`** for published posts with a live URL).
 - **Drawer Footer:**
   - **`Archive / Retire`** (for vault-backed drafts inside `03_Outputs/Substack/`, excluding `Published/`): Prompts for confirmation, sets `status: archived` in YAML frontmatter, moves the file to `04_Archive/Retired_Substack_Drafts/`, logs the move in `00_Context/change-log.md`, back-syncs `substack_status: archived` to any linked upstream note, and removes the card from active Studio tracking.
@@ -408,6 +413,7 @@ All endpoints are served exclusively on `http://127.0.0.1:47821` with `Cache-Con
 | `POST` | `/api/items/reconcile` | Marks one or more fuzzy-matched drafts as `published` with their live Substack URL and publish date. |
 | `POST` | `/api/items/promote-active` | Moves a queued draft from `03_Outputs/Substack/Queue/` up to `03_Outputs/Substack/` (Active Desk). |
 | `POST` | `/api/items/archive` | Zero-Deletion retirement: sets `status: archived`, moves to `04_Archive/Retired_Substack_Drafts/`, logs in `00_Context/change-log.md`, removes card. |
+| `POST` | `/api/items/move-permanent` | Moves a non-Substack keeper to `05_Knowledge_Base/Permanent Notes/`, sets `type: permanent` + `substack_status: not-for-substack`, logs in `00_Context/change-log.md`, back-syncs source note, removes card. |
 | `POST` | `/api/items/remove` | Removes a card-only item from `publication-manager.json` without touching vault files. |
 | `POST` | `/api/brain/dismiss` | Hides an Open Brain suggestion ID. |
 | `POST` | `/api/brain/reset-dismissed` | Restores all dismissed suggestions. |

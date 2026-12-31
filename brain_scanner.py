@@ -501,6 +501,10 @@ def scan_open_brain(
                         cur_sub = str(fm.get("substack_status") or "").strip().lower()
                         if cur_st in ("published", "archived", "archive", "retired", "completed", "done") or cur_sub in ("published", "archived", "retired", "completed", "done", "skipped", "not-for-substack"):
                             continue
+                        if rel_check.startswith("05_Knowledge_Base/Permanent Notes/"):
+                            pub_flag = str(fm.get("publish") or "").strip().lower()
+                            if pub_flag != "true" and cur_sub not in ("idea", "outline", "draft", "ready"):
+                                continue
                         excerpt = extract_excerpt(body)
                         words = len(body.split())
                         if isinstance(fm.get("tags"), list):
@@ -590,6 +594,10 @@ def scan_open_brain(
             sub_status = str(fm.get("substack_status") or "").strip().lower()
             if status in ("published", "archived", "archive", "retired", "completed", "done") or sub_status in ("published", "archived", "retired", "completed", "done", "skipped", "not-for-substack"):
                 continue
+            if bucket == "Permanent Notes":
+                pub_flag = str(fm.get("publish") or "").strip().lower()
+                if pub_flag != "true" and sub_status not in ("idea", "outline", "draft", "ready"):
+                    continue
             if bucket == "Concepts & Themes":
                 pub_flag = str(fm.get("publish") or "").strip().lower()
                 dests = fm.get("destinations")

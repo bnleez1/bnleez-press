@@ -165,6 +165,9 @@ class TestHttpServerSecurity(unittest.TestCase):
             mock.patch.object(server, "SUBSTACK_DRAFTS_DIR", os.path.join(self.vault, "03_Outputs", "Substack")),
             mock.patch.object(server, "SUBSTACK_QUEUE_DIR", os.path.join(self.vault, "03_Outputs", "Substack", "Queue")),
             mock.patch.object(server, "SUBSTACK_PUBLISHED_DIR", os.path.join(self.vault, "03_Outputs", "Substack", "Published")),
+            mock.patch.object(server, "SUBSTACK_RETIRED_DIR", os.path.join(self.vault, "04_Archive", "Retired_Substack_Drafts")),
+            mock.patch.object(server, "PERMANENT_NOTES_DIR", os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes")),
+            mock.patch.object(server, "CHANGE_LOG_FILE", os.path.join(self.vault, "00_Context", "change-log.md")),
         ]
         for p in self.patches:
             p.start()
@@ -464,6 +467,356 @@ class TestHttpServerSecurity(unittest.TestCase):
         self.assertEqual(found["stage"], "completed")
         self.assertEqual(found["completedDate"], "2026-12-28")
         self.assertEqual(found["completedDestination"], "Classroom")
+
+    def test_move_to_permanent_notes_lifecycle(self) -> None:
+        pages_dir = os.path.join(self.vault, "02_Creation", "Concepts_&_Themes", "Pages")
+        queue_dir = os.path.join(self.vault, "03_Outputs", "Substack", "Queue", "Standalone")
+        ctx_dir = os.path.join(self.vault, "00_Context")
+        os.makedirs(pages_dir, exist_ok=True)
+        os.makedirs(queue_dir, exist_ok=True)
+        os.makedirs(ctx_dir, exist_ok=True)
+
+        change_log = os.path.join(ctx_dir, "change-log.md")
+        with open(change_log, "w", encoding="utf-8") as f:
+            f.write("# Change Log\n")
+
+        source_path = os.path.join(pages_dir, "Class Setup Guide.md")
+        with open(source_path, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                "title: Class Setup Guide\n"
+                "type: concept\n"
+                "status: active\n"
+                "substack_status: outline\n"
+                "---\n\n"
+                + ("Pedagogical laboratory setup notes for university classes. " * 25)
+                + "\n"
+            )
+
+        draft_path = os.path.join(queue_dir, "Class Setup Guide.md")
+        with open(draft_path, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                'title: "Class Setup Guide"\n'
+                "type: output\n"
+                "format: essay\n"
+                "content_type: article\n"
+                "status: outline\n"
+                "target: substack\n"
+                'newsletter_section: "Field Notes & Tools"\n'
+                'target_date: ""\n'
+                'substack_url: ""\n'
+                "workflow: write-first\n"
+                "source_notes:\n"
+                '  - "[[Class Setup Guide]]"\n'
+                "tags:\n"
+                "  - substack-essay\n"
+                "  - teaching\n"
+                "  - lens-decide\n"
+                "---\n\n"
+                "Permanent reference body for setting up classes.\n"
+            )
+
+        fake_live = {
+            "ok": True,
+            "cookieStatus": "unconfigured",
+            "draftsStatus": "unconfigured",
+            "drafts": [],
+            "published": [],
+            "totalPublished": 0,
+            "t": 1797724800,
+        }
+        hdrs = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+
+        with mock.patch.object(server, "fetch_substack", return_value=fake_live):
+            st, _, raw = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload = json.loads(raw)
+        item = next(i for i in payload["items"] if i["title"] == "Class Setup Guide")
+        self.assertEqual(item["stage"], "outline")
+
+        # Move to 05_Knowledge_Base/Permanent Notes/
+        st, _, move_raw = self._req(
+            "POST",
+            "/api/items/move-permanent",
+            body=json.dumps({"id": item["id"]}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        move_res = json.loads(move_raw)
+        self.assertTrue(move_res["moved"])
+        self.assertEqual(move_res["permanentPath"], "05_Knowledge_Base/Permanent Notes/Class Setup Guide.md")
+
+        dest_abs = os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes", "Class Setup Guide.md")
+        self.assertFalse(os.path.exists(draft_path))
+        self.assertTrue(os.path.isfile(dest_abs))
+
+        # Verify cleaned permanent note frontmatter and untouched body
+        with open(dest_abs, encoding="utf-8") as f:
+            perm_fm, perm_body = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(perm_fm.get("type"), "permanent")
+        self.assertEqual(perm_fm.get("status"), "active")
+        self.assertEqual(perm_fm.get("substack_status"), "not-for-substack")
+        for removed_key in ("target", "workflow", "newsletter_section", "content_type", "target_date", "substack_url"):
+            self.assertNotIn(removed_key, perm_fm)
+        self.assertEqual(perm_fm.get("tags"), ["teaching", "lens-decide"])
+        self.assertIn("Permanent reference body", perm_body)
+
+        # Verify change-log audit entry
+        with open(change_log, encoding="utf-8") as f:
+            log_text = f.read()
+        self.assertIn("bnleez Press Permanent Note", log_text)
+        self.assertIn("05_Knowledge_Base/Permanent Notes/Class Setup Guide.md", log_text)
+
+        # Verify upstream source note back-synced to not-for-substack
+        with open(source_path, encoding="utf-8") as f:
+            src_fm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(src_fm.get("status"), "active")
+        self.assertEqual(src_fm.get("substack_status"), "not-for-substack")
+
+        # Verify card removed from Studio and neither note is suggested in Open Brain Ideas
+        cfg = server._load_manager()
+        self.assertFalse(any(i["id"] == item["id"] for i in cfg["items"]))
+        self.assertTrue(any(m["permanentPath"] == "05_Knowledge_Base/Permanent Notes/Class Setup Guide.md" for m in cfg.get("permanentNoteMoves", [])))
+
+        brain = brain_scanner.scan_open_brain(vault_path=self.vault, topics_path="", drive_root="")
+        brain_titles = [s["title"] for s in brain["suggestions"]]
+        self.assertNotIn("Class Setup Guide", brain_titles)
+
+        # Collision safety: moving a second file with the same name auto-suffixes (2)
+        with open(draft_path, "w", encoding="utf-8") as f:
+            f.write("---\ntitle: Class Setup Guide\nstatus: outline\n---\n\nSecond copy.\n")
+        with mock.patch.object(server, "fetch_substack", return_value=fake_live):
+            st, _, raw2 = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload2 = json.loads(raw2)
+        item2 = next(i for i in payload2["items"] if i["title"] == "Class Setup Guide")
+        st, _, move_raw2 = self._req(
+            "POST",
+            "/api/items/move-permanent",
+            body=json.dumps({"id": item2["id"]}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(move_raw2)["permanentPath"], "05_Knowledge_Base/Permanent Notes/Class Setup Guide (2).md")
+        self.assertTrue(os.path.isfile(dest_abs))
+        self.assertTrue(os.path.isfile(os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes", "Class Setup Guide (2).md")))
+
+    def test_permanent_notes_excluded_by_default_and_manual_move_pruned(self) -> None:
+        perm_dir = os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes")
+        queue_dir = os.path.join(self.vault, "03_Outputs", "Substack", "Queue", "Standalone")
+        os.makedirs(perm_dir, exist_ok=True)
+        os.makedirs(queue_dir, exist_ok=True)
+
+        # 1. Plain permanent note (no opt-in) -> excluded from Open Brain Ideas
+        with open(os.path.join(perm_dir, "Everyday Reference.md"), "w", encoding="utf-8") as f:
+            f.write("---\ntitle: Everyday Reference\ntype: permanent\nstatus: active\n---\n\n" + ("Evergreen knowledge note. " * 25) + "\n")
+
+        # 2. Explicitly opted-in permanent note -> included in Open Brain Ideas
+        with open(os.path.join(perm_dir, "Opted In Essay Seed.md"), "w", encoding="utf-8") as f:
+            f.write("---\ntitle: Opted In Essay Seed\ntype: permanent\nstatus: active\npublish: true\n---\n\n" + ("Deliberately opted-in essay seed. " * 25) + "\n")
+
+        brain = brain_scanner.scan_open_brain(vault_path=self.vault, topics_path="", drive_root="")
+        titles = [s["title"] for s in brain["suggestions"]]
+        self.assertNotIn("Everyday Reference", titles)
+        self.assertIn("Opted In Essay Seed", titles)
+
+        # 3. Manual move from 03_Outputs/Substack/Queue/ to Permanent Notes syncs location & path while keeping stage
+        manual_src = os.path.join(queue_dir, "Manual Keeper.md")
+        with open(manual_src, "w", encoding="utf-8") as f:
+            f.write("---\ntitle: Manual Keeper\nstatus: outline\n---\n\nKeeper text.\n")
+        cfg = server._load_manager()
+        self.assertTrue(server._sync_vault_drafts_into_state(cfg))
+        keeper_before = next(i for i in cfg["items"] if i["title"] == "Manual Keeper")
+        self.assertEqual(keeper_before["location"], "substack")
+
+        shutil.move(manual_src, os.path.join(perm_dir, "Manual Keeper.md"))
+        self.assertTrue(server._sync_vault_drafts_into_state(cfg))
+        keeper_after = next(i for i in cfg["items"] if i["title"] == "Manual Keeper")
+        self.assertEqual(keeper_after["location"], "non-substack")
+        self.assertEqual(keeper_after["stage"], "outline")
+        self.assertEqual(keeper_after["vaultPath"], "05_Knowledge_Base/Permanent Notes/Manual Keeper.md")
+        self.assertEqual(keeper_after["queueGroup"], "Permanent Notes")
+
+    def test_decoupled_stage_and_location_sync(self) -> None:
+        pages_dir = os.path.join(self.vault, "02_Creation", "Concepts_&_Themes", "Pages")
+        queue_dir = os.path.join(self.vault, "03_Outputs", "Substack", "Queue", "Standalone")
+        ctx_dir = os.path.join(self.vault, "00_Context")
+        os.makedirs(pages_dir, exist_ok=True)
+        os.makedirs(queue_dir, exist_ok=True)
+        os.makedirs(ctx_dir, exist_ok=True)
+        change_log = os.path.join(ctx_dir, "change-log.md")
+        with open(change_log, "w", encoding="utf-8") as f:
+            f.write("# Change Log\n")
+
+        source_path = os.path.join(pages_dir, "Course Design Playbook.md")
+        with open(source_path, "w", encoding="utf-8") as f:
+            f.write("---\ntitle: Course Design Playbook\ntype: concept\nstatus: active\nsubstack_status: outline\n---\n\n" + ("Course design framework notes. " * 25) + "\n")
+
+        draft_path = os.path.join(queue_dir, "Course Design Playbook.md")
+        with open(draft_path, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                'title: "Course Design Playbook"\n'
+                "type: output\n"
+                "status: outline\n"
+                "target: substack\n"
+                'newsletter_section: "Field Notes & Tools"\n'
+                "workflow: write-first\n"
+                "source_notes:\n"
+                '  - "[[Course Design Playbook]]"\n'
+                "tags:\n"
+                "  - substack-essay\n"
+                "  - pedagogy\n"
+                "---\n\n"
+                "Working outline for course design.\n"
+            )
+
+        hdrs = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+        fake_live = {
+            "ok": True,
+            "cookieStatus": "unconfigured",
+            "draftsStatus": "unconfigured",
+            "drafts": [],
+            "published": [
+                {
+                    "title": "Course Design Playbook",
+                    "subtitle": "",
+                    "date": "2026-12-25",
+                    "ts": 1798156800,
+                    "kind": "article",
+                    "url": "https://example.substack.com/p/course-design-playbook",
+                    "sectionId": None,
+                }
+            ],
+            "totalPublished": 1,
+            "t": 1798156800,
+        }
+
+        # 1. Create a brand-new Non-Substack item directly in Permanent Notes
+        st, _, create_raw = self._req(
+            "POST",
+            "/api/items",
+            body=json.dumps({
+                "title": "Evergreen Teaching Notes",
+                "stage": "outline",
+                "location": "non-substack",
+                "format": "article",
+                "createVaultDraft": True,
+            }).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 201)
+        created = json.loads(create_raw)["item"]
+        self.assertEqual(created["location"], "non-substack")
+        self.assertEqual(created["stage"], "outline")
+        self.assertEqual(created["vaultPath"], "05_Knowledge_Base/Permanent Notes/Evergreen Teaching Notes.md")
+        created_abs = os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes", "Evergreen Teaching Notes.md")
+        self.assertTrue(os.path.isfile(created_abs))
+        with open(created_abs, encoding="utf-8") as f:
+            cfm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(cfm.get("type"), "permanent")
+        self.assertEqual(cfm.get("location"), "non-substack")
+        self.assertEqual(cfm.get("substack_status"), "not-for-substack")
+
+        # 2. Sync existing Substack draft, then switch its Location to non-substack while keeping Stage = outline
+        with mock.patch.object(server, "fetch_substack", return_value={**fake_live, "published": [], "totalPublished": 0}):
+            st, _, raw = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload = json.loads(raw)
+        self.assertEqual(payload["locations"], ["substack", "non-substack"])
+        pb = next(i for i in payload["items"] if i["title"] == "Course Design Playbook")
+        self.assertEqual(pb["location"], "substack")
+
+        st, _, upd_raw = self._req(
+            "POST",
+            "/api/items/update",
+            body=json.dumps({"id": pb["id"], "location": "non-substack"}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        upd = json.loads(upd_raw)
+        self.assertTrue(upd["relocated"])
+        self.assertEqual(upd["item"]["location"], "non-substack")
+        self.assertEqual(upd["item"]["stage"], "outline")
+        self.assertEqual(upd["item"]["vaultPath"], "05_Knowledge_Base/Permanent Notes/Course Design Playbook.md")
+        perm_abs = os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes", "Course Design Playbook.md")
+        self.assertFalse(os.path.exists(draft_path))
+        self.assertTrue(os.path.isfile(perm_abs))
+        with open(perm_abs, encoding="utf-8") as f:
+            pfm, pbody = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(pfm.get("type"), "permanent")
+        self.assertEqual(pfm.get("status"), "outline")
+        self.assertEqual(pfm.get("location"), "non-substack")
+        self.assertEqual(pfm.get("substack_status"), "not-for-substack")
+        self.assertEqual(pfm.get("tags"), ["pedagogy"])
+        self.assertIn("Working outline for course design.", pbody)
+
+        # Upstream source note gets substack_status: not-for-substack
+        with open(source_path, encoding="utf-8") as f:
+            sfm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(sfm.get("substack_status"), "not-for-substack")
+
+        # 3. Non-Substack item is NEVER auto-matched or auto-published by Substack sync
+        pb_perm_id = upd["item"]["id"]
+        with mock.patch.object(server, "fetch_substack", return_value=fake_live):
+            st, _, raw2 = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload2 = json.loads(raw2)
+        pb2 = next(i for i in payload2["items"] if i["id"] == pb_perm_id)
+        self.assertEqual(pb2["stage"], "outline")
+        self.assertEqual(pb2["location"], "non-substack")
+        self.assertNotIn("matchedPublished", pb2)
+        self.assertEqual(payload2["autoReconciled"], [])
+
+        # 4. Update Stage while remaining in Permanent Notes (outline -> drafting), and reject Published
+        st, _, _ = self._req(
+            "POST",
+            "/api/items/update",
+            body=json.dumps({"id": pb_perm_id, "stage": "published"}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 400)
+
+        st, _, _ = self._req(
+            "POST",
+            "/api/items/update",
+            body=json.dumps({"id": pb_perm_id, "stage": "drafting"}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        with open(perm_abs, encoding="utf-8") as f:
+            pfm2, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(pfm2.get("status"), "draft")
+        self.assertEqual(pfm2.get("substack_status"), "not-for-substack")
+
+        # 5. Switch Location back to substack -> relocates file back to 03_Outputs/Substack/
+        st, _, back_raw = self._req(
+            "POST",
+            "/api/items/update",
+            body=json.dumps({"id": pb_perm_id, "location": "substack"}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        back = json.loads(back_raw)
+        self.assertTrue(back["relocated"])
+        self.assertEqual(back["item"]["location"], "substack")
+        self.assertEqual(back["item"]["vaultPath"], "03_Outputs/Substack/Course Design Playbook.md")
+        back_abs = os.path.join(self.vault, "03_Outputs", "Substack", "Course Design Playbook.md")
+        self.assertFalse(os.path.exists(perm_abs))
+        self.assertTrue(os.path.isfile(back_abs))
+        with open(back_abs, encoding="utf-8") as f:
+            bfm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(bfm.get("type"), "output")
+        self.assertEqual(bfm.get("target"), "substack")
+        self.assertEqual(bfm.get("location"), "substack")
+        self.assertEqual(bfm.get("status"), "draft")
 
 
 if __name__ == "__main__":
