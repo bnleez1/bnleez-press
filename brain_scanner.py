@@ -3,7 +3,8 @@
 
 Scans a Markdown knowledge vault (e.g. Obsidian / Write) plus optional extra
 folders and curated topic seeds to surface untapped publishing ideas (article,
-note, podcast, video, live) matched to editorial pillars and Substack sections.
+x-article, note, podcast, video, live) matched to editorial pillars, channels
+(Substack & X Articles), and Substack sections.
 
 Privacy & safety rules:
 - Read-only; never modifies or deletes any scanned note.
@@ -277,8 +278,10 @@ def infer_ndaa(text_lower: str, tags: list[str], lenses: list[str] | None = None
     return best
 
 
-def infer_format(source_bucket: str, word_count: int, text_lower: str, tags: list[str]) -> str:
+def infer_format(source_bucket: str, word_count: int, text_lower: str, tags: list[str], target: str = "") -> str:
     tag_blob = " ".join(t.lower() for t in tags)
+    if (target or "").strip().lower() == "x" or "x-article" in tag_blob:
+        return "x-article"
     if "podcast" in tag_blob or source_bucket == "Podcast Prep" or "episode" in text_lower[:300] or "script" in text_lower[:300]:
         return "podcast"
     if "video" in tag_blob or "youtube" in tag_blob or "screencast" in text_lower[:400] or "obs" in tag_blob:
@@ -291,6 +294,8 @@ def infer_format(source_bucket: str, word_count: int, text_lower: str, tags: lis
 
 
 def infer_section(pillar: str, fmt: str, sections: list[dict[str, Any]] | None = None) -> str:
+    if fmt == "x-article":
+        return "X Articles"
     sec_names = [
         str(s.get("name") or "").strip()
         for s in (sections or [])
@@ -373,9 +378,83 @@ def scan_open_brain(
     min_pillar_count = min((pillar_counts.get(p, 0) for p in all_pillars), default=0)
     underserved_pillars = {p for p in all_pillars if pillar_counts.get(p, 0) <= min_pillar_count + 1}
 
-    all_formats = ["article", "note", "podcast", "video", "live"]
+    all_formats = ["article", "x-article", "note", "podcast", "video", "live"]
     min_fmt_count = min((format_counts.get(f, 0) for f in all_formats), default=0)
     underserved_formats = {f for f in all_formats if format_counts.get(f, 0) <= min_fmt_count + 1}
+
+    _TERMINAL_STATUSES = {"published", "archived", "archive", "retired", "completed", "done"}
+    _TERMINAL_SUBSTACK = _TERMINAL_STATUSES | {"skipped", "not-for-substack"}
+    _TERMINAL_X = _TERMINAL_STATUSES | {"skipped", "not-for-x"}
+    _ACTIVE_CHANNEL_STATUSES = {"idea", "outline", "draft", "ready"}
+
+    def resolve_channel_eligibility(fm: dict[str, Any], bucket: str) -> tuple[bool, str, list[str], str, str, bool]:
+        """Determine whether a note is eligible for Substack and/or X Articles.
+
+        Returns (eligible, suggested_location, pub_destinations, sub_status, x_status, x_adaptation).
+        """
+        status = str(fm.get("status") or "").strip().lower()
+        sub_status = str(fm.get("substack_status") or "").strip().lower()
+        x_status = str(fm.get("x_status") or "").strip().lower()
+        target_fm = str(fm.get("target") or "").strip().lower()
+        fmt_fm = str(fm.get("format") or fm.get("content_type") or "").strip().lower()
+        pub_flag = str(fm.get("publish") or "").strip().lower()
+
+        if status in ("archived", "archive", "retired", "completed", "done"):
+            return False, "substack", [], sub_status, x_status, False
+
+        raw_dests = fm.get("destinations")
+        dest_list = [str(d).strip().lower() for d in raw_dests if str(d).strip()] if isinstance(raw_dests, list) else []
+        has_dest_list = isinstance(raw_dests, list)
+
+        wants_x = (
+            "x" in dest_list
+            or target_fm == "x"
+            or fmt_fm == "x-article"
+            or x_status in _ACTIVE_CHANNEL_STATUSES
+        )
+        wants_sub = (
+            "substack" in dest_list
+            or target_fm == "substack"
+            or sub_status in _ACTIVE_CHANNEL_STATUSES
+        )
+
+        sub_blocked = status == "published" or sub_status in _TERMINAL_SUBSTACK
+        x_blocked = x_status in _TERMINAL_X
+
+        # Dual-channel adaptation: already published on Substack, still open for X Articles
+        if sub_blocked and wants_x and not x_blocked:
+            pub_dests = [d for d in ("substack", "x") if d in dest_list] or ["x"]
+            return True, "x", pub_dests, sub_status, x_status, True
+
+        if sub_blocked and not wants_x:
+            return False, "substack", [], sub_status, x_status, False
+
+        if wants_x and x_blocked and not wants_sub:
+            return False, "x", [], sub_status, x_status, False
+
+        if bucket == "Permanent Notes":
+            if pub_flag != "true" and sub_status not in _ACTIVE_CHANNEL_STATUSES and x_status not in _ACTIVE_CHANNEL_STATUSES:
+                return False, "substack", [], sub_status, x_status, False
+
+        if bucket == "Concepts & Themes":
+            if has_dest_list and not ("substack" in dest_list or "x" in dest_list):
+                return False, "substack", [], sub_status, x_status, False
+            if pub_flag == "false" and not sub_status and not x_status:
+                return False, "substack", [], sub_status, x_status, False
+
+        if wants_x and not wants_sub and not x_blocked:
+            suggested_loc = "x"
+        elif wants_sub and not sub_blocked:
+            suggested_loc = "substack"
+        elif wants_x and not x_blocked:
+            suggested_loc = "x"
+        else:
+            suggested_loc = "substack"
+
+        pub_dests = [d for d in ("substack", "x") if d in dest_list]
+        if not pub_dests:
+            pub_dests = [suggested_loc]
+        return True, suggested_loc, pub_dests, sub_status, x_status, False
 
     def add_candidate(
         *,
@@ -393,12 +472,21 @@ def scan_open_brain(
         word_count: int,
         curated: bool = False,
         substack_status: str = "",
+        x_status: str = "",
+        suggested_location: str = "substack",
+        destinations: list[str] | None = None,
+        x_adaptation: bool = False,
     ) -> None:
         norm_t = normalize_title(title)
         if not norm_t or len(norm_t) < 4:
             return
-        if path in existing_paths or rel_path in existing_paths or norm_t in existing_titles:
-            return
+        # For dual-channel X adaptations, allow matching a Substack-published title unless already tracked for X
+        if not x_adaptation:
+            if path in existing_paths or rel_path in existing_paths or norm_t in existing_titles:
+                return
+        else:
+            if f"x:{norm_t}" in existing_titles or f"x:{rel_path}" in existing_paths:
+                return
         if path in seen_paths or rel_path in seen_paths or norm_t in seen_titles:
             return
         sid = stable_id("idea", rel_path or path or norm_t)
@@ -417,12 +505,18 @@ def scan_open_brain(
         richness = min(20.0, word_count / 40.0) if word_count > 30 else 4.0
         gap_boost = (14.0 if pillar in underserved_pillars else 0.0) + (8.0 if fmt in underserved_formats else 0.0)
         curated_boost = 28.0 if curated else 0.0
-        readiness_boost = {
+        readiness_map = {
             "ready": 24.0,
             "draft": 18.0,
             "outline": 14.0,
             "recorded": 16.0,
-        }.get(substack_status.lower(), 0.0)
+        }
+        readiness_boost = max(
+            readiness_map.get(substack_status.lower(), 0.0),
+            readiness_map.get(x_status.lower(), 0.0),
+        )
+        if x_adaptation:
+            readiness_boost = max(readiness_boost, 16.0)
         bucket_boost = {
             "Curated Open Brain": 18.0,
             "Podcast Prep": 14.0,
@@ -436,7 +530,11 @@ def scan_open_brain(
         reasons = []
         if curated:
             reasons.append("Curated seed")
-        if substack_status.lower() in ("ready", "draft", "outline"):
+        if x_adaptation:
+            reasons.append("Ready for X adaptation")
+        if x_status.lower() in ("ready", "draft", "outline"):
+            reasons.append(f"X {x_status.lower()}")
+        if substack_status.lower() in ("ready", "draft", "outline") and not x_adaptation:
             reasons.append(f"Substack {substack_status.lower()}")
         if pillar in underserved_pillars:
             reasons.append(f"Balances {pillar}")
@@ -455,6 +553,8 @@ def scan_open_brain(
             "relPath": rel_path,
             "sourceBucket": source_bucket,
             "suggestedFormat": fmt,
+            "suggestedLocation": suggested_location,
+            "destinations": destinations or [suggested_location],
             "suggestedPillar": pillar,
             "suggestedNdaa": ndaa,
             "suggestedSection": section,
@@ -463,6 +563,7 @@ def scan_open_brain(
             "mtime": int(mtime) if mtime else 0,
             "curated": curated,
             "substackStatus": substack_status,
+            "xStatus": x_status,
             "score": round(curated_boost + readiness_boost + bucket_boost + recency + richness + gap_boost, 1),
             "reasons": reasons[:3],
         })
@@ -482,6 +583,9 @@ def scan_open_brain(
                 if fmt == "guide":
                     fmt = "article"
                 excerpt, words, tags, mtime = "", 0, [], 0.0
+                sug_loc = "x" if str(item.get("location") or item.get("target") or "").strip().lower() == "x" or fmt == "x-article" else "substack"
+                pub_dests = [sug_loc]
+                sub_st, x_st, x_adapt = "", "", False
                 if full and os.path.isfile(full):
                     real_vault = os.path.realpath(vault_path)
                     real_full = os.path.realpath(full)
@@ -497,14 +601,12 @@ def scan_open_brain(
                         fm, body = parse_frontmatter(raw)
                         if str(fm.get("visibility") or "").strip().lower() == "restricted":
                             continue
-                        cur_st = str(fm.get("status") or "").strip().lower()
-                        cur_sub = str(fm.get("substack_status") or "").strip().lower()
-                        if cur_st in ("published", "archived", "archive", "retired", "completed", "done") or cur_sub in ("published", "archived", "retired", "completed", "done", "skipped", "not-for-substack"):
+                        cur_bucket = "Permanent Notes" if rel_check.startswith("05_Knowledge_Base/Permanent Notes/") else "Curated Open Brain"
+                        eligible, sug_loc, pub_dests, sub_st, x_st, x_adapt = resolve_channel_eligibility(fm, cur_bucket)
+                        if not eligible:
                             continue
-                        if rel_check.startswith("05_Knowledge_Base/Permanent Notes/"):
-                            pub_flag = str(fm.get("publish") or "").strip().lower()
-                            if pub_flag != "true" and cur_sub not in ("idea", "outline", "draft", "ready"):
-                                continue
+                        if sug_loc == "x":
+                            fmt = "x-article"
                         excerpt = extract_excerpt(body)
                         words = len(body.split())
                         if isinstance(fm.get("tags"), list):
@@ -528,6 +630,11 @@ def scan_open_brain(
                     mtime=mtime,
                     word_count=words,
                     curated=True,
+                    substack_status=sub_st,
+                    x_status=x_st,
+                    suggested_location=sug_loc,
+                    destinations=pub_dests,
+                    x_adaptation=x_adapt,
                 )
         except (OSError, ValueError):
             pass
@@ -590,34 +697,25 @@ def scan_open_brain(
             note_type = str(fm.get("type") or "").strip().lower()
             if note_type in SKIP_NOTE_TYPES:
                 continue
-            status = str(fm.get("status") or "").strip().lower()
-            sub_status = str(fm.get("substack_status") or "").strip().lower()
-            if status in ("published", "archived", "archive", "retired", "completed", "done") or sub_status in ("published", "archived", "retired", "completed", "done", "skipped", "not-for-substack"):
+            eligible, sug_loc, pub_dests, sub_status, x_status, x_adapt = resolve_channel_eligibility(fm, bucket)
+            if not eligible:
                 continue
-            if bucket == "Permanent Notes":
-                pub_flag = str(fm.get("publish") or "").strip().lower()
-                if pub_flag != "true" and sub_status not in ("idea", "outline", "draft", "ready"):
-                    continue
-            if bucket == "Concepts & Themes":
-                pub_flag = str(fm.get("publish") or "").strip().lower()
-                dests = fm.get("destinations")
-                if isinstance(dests, list) and "substack" not in [str(d).strip().lower() for d in dests]:
-                    continue
-                if pub_flag == "false" and not sub_status:
-                    continue
             title = str(fm.get("title") or "").strip() or clean_filename_title(full)
             if not title or title.lower().startswith("untitled"):
                 continue
             excerpt = str(fm.get("summary") or fm.get("subtitle") or "").strip() or extract_excerpt(body)
             words = len(body.split())
-            if bucket == "Concepts & Themes" and words < 150 and sub_status not in ("ready", "draft", "outline"):
+            if bucket == "Concepts & Themes" and words < 150 and sub_status not in ("ready", "draft", "outline") and x_status not in ("ready", "draft", "outline"):
                 continue
             tags = [str(t) for t in fm["tags"]] if isinstance(fm.get("tags"), list) else []
             blob = (title + " " + excerpt + " " + body[:1200]).lower()
             pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags, pillars=pillars)
             ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags, lenses=lenses)
-            fmt = str(fm.get("content_type") or "").strip().lower() or infer_format(bucket, words, blob, tags)
-            section = str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt, sections=sections)
+            if sug_loc == "x":
+                fmt = "x-article"
+            else:
+                fmt = str(fm.get("content_type") or "").strip().lower() or infer_format(bucket, words, blob, tags, target=str(fm.get("target") or ""))
+            section = "X Articles" if sug_loc == "x" else (str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt, sections=sections))
             try:
                 if is_drive_spoke:
                     rel_path = "drive:" + os.path.relpath(full, resolved_drive).replace(os.sep, "/")
@@ -641,6 +739,10 @@ def scan_open_brain(
                 word_count=words,
                 curated=False,
                 substack_status=sub_status,
+                x_status=x_status,
+                suggested_location=sug_loc,
+                destinations=pub_dests,
+                x_adaptation=x_adapt,
             )
 
     suggestions.sort(key=lambda s: s["score"], reverse=True)
