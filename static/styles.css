@@ -166,6 +166,11 @@ html, body {
   border-color: rgba(250, 179, 135, 0.38);
   color: #fab387;
 }
+.pill-loc-x {
+  background: rgba(226, 232, 240, 0.12);
+  border-color: rgba(226, 232, 240, 0.42);
+  color: #f1f5f9;
+}
 .pill-loc-non-substack {
   background: var(--purple-soft);
   border-color: rgba(203, 166, 247, 0.45);
@@ -232,6 +237,14 @@ html, body {
 }
 .dropdown-menu button:hover { background: var(--accent-soft); color: var(--accent); }
 .dropdown-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+.dropdown-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  padding: 4px 10px 2px;
+}
 
 /* KPI Ribbon */
 .kpi-ribbon {
@@ -435,6 +448,7 @@ html, body {
   white-space: nowrap;
 }
 .pill-format-article { background: var(--accent-soft); color: var(--accent); border-color: rgba(137,180,250,0.3); }
+.pill-format-x-article { background: rgba(226, 232, 240, 0.13); color: #f1f5f9; border-color: rgba(226, 232, 240, 0.38); }
 .pill-format-note { background: var(--purple-soft); color: var(--purple); border-color: rgba(203,166,247,0.3); }
 .pill-format-podcast { background: var(--warn-soft); color: var(--warn); border-color: rgba(249,226,175,0.3); }
 .pill-format-video { background: var(--danger-soft); color: var(--danger); border-color: rgba(243,139,168,0.3); }
@@ -855,7 +869,7 @@ html, body {
 /* Published & Analytics */
 .analytics-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
   gap: 12px;
   flex-shrink: 0;
 }
@@ -890,7 +904,7 @@ html, body {
 }
 .pub-row {
   display: grid;
-  grid-template-columns: 74px minmax(220px, 1fr) 150px 150px 100px 290px;
+  grid-template-columns: 92px minmax(210px, 1fr) 145px 145px 96px 340px;
   gap: 10px;
   align-items: center;
   background: var(--surface);

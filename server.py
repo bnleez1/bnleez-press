@@ -2,7 +2,7 @@
 """bnleez Press™ local server (127.0.0.1:47821).
 
 Complete Idea -> Outline -> Drafting -> Ready -> Scheduled -> Published
-local-first publication manager for Substack backed by a Markdown knowledge vault.
+local-first publication manager for Substack and X Articles backed by a Markdown knowledge vault.
 """
 
 from __future__ import annotations
@@ -61,11 +61,16 @@ SUBSTACK_DRAFTS_DIR = os.path.join(VAULT, "03_Outputs", "Substack")
 SUBSTACK_QUEUE_DIR = os.path.join(SUBSTACK_DRAFTS_DIR, "Queue")
 SUBSTACK_PUBLISHED_DIR = os.path.join(SUBSTACK_DRAFTS_DIR, "Published")
 SUBSTACK_RETIRED_DIR = os.path.join(VAULT, "04_Archive", "Retired_Substack_Drafts")
+X_DRAFTS_DIR = os.path.join(VAULT, "03_Outputs", "X")
+X_QUEUE_DIR = os.path.join(X_DRAFTS_DIR, "Queue")
+X_PUBLISHED_DIR = os.path.join(X_DRAFTS_DIR, "Published")
+X_RETIRED_DIR = os.path.join(VAULT, "04_Archive", "Retired_X_Drafts")
 PERMANENT_NOTES_DIR = os.path.join(VAULT, "05_Knowledge_Base", "Permanent Notes")
 CHANGE_LOG_FILE = os.path.join(VAULT, "00_Context", "change-log.md")
 PAGES_DIR = os.path.join(VAULT, "02_Creation", "Concepts_&_Themes", "Pages")
 
 SKIP_SUBSTACK_DIRS = {"Published", "About", "Archive", ".git", ".obsidian", ".trash", ".stversions", ".stfolder"}
+SKIP_X_DIRS = {"Published", "Archive", ".git", ".obsidian", ".trash", ".stversions", ".stfolder"}
 ALLOWED_OPEN_EXTS = {".md", ".markdown", ".txt"}
 CSP_POLICY = (
     "default-src 'self'; "
@@ -79,8 +84,9 @@ CSP_POLICY = (
 
 STAGES = ["idea", "outline", "drafting", "ready", "scheduled", "published", "completed"]
 TERMINAL_STAGES = {"published", "completed"}
-LOCATIONS = ["substack", "non-substack"]
-FORMATS = ["article", "note", "podcast", "video", "live"]
+LOCATIONS = ["substack", "x", "non-substack"]
+FORMATS = ["article", "x-article", "note", "podcast", "video", "live"]
+WORKFLOWS = ["write-first", "substack-first", "cross-post"]
 NDAA_STAGES = ["Notice", "Decide", "Assess", "Adapt"]
 COMPLETED_DESTINATIONS = [
     "Permanent Note",
@@ -99,6 +105,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         or os.environ.get("SUBSTACK_STUDIO_PUBLICATION_URL")
         or "https://example.substack.com"
     ).strip().rstrip("/"),
+    "xProfileUrl": (os.environ.get("BNLEEZ_PRESS_X_URL") or "").strip().rstrip("/"),
     "pillars": [
         {
             "id": "core-essays",
@@ -211,6 +218,31 @@ DEFAULT_CONFIG: dict[str, Any] = {
             },
         },
         {
+            "id": "preset_x_articles_queue",
+            "name": "X Articles Queue",
+            "scope": "pipeline",
+            "query": "Unpublished X Articles in the pipeline",
+            "summary": "Active and queued X Article drafts",
+            "filters": {
+                "search": "",
+                "pillar": "",
+                "section": "",
+                "format": "",
+                "location": "x",
+                "workflow": "",
+                "ndaa": "",
+                "stage": "",
+                "source": "",
+                "queueGroup": "",
+                "minWords": None,
+                "maxWords": None,
+                "scheduled": "",
+                "published": "unpublished",
+                "unsharedOn": "",
+                "hasVaultDraft": None,
+            },
+        },
+        {
             "id": "preset_rich_ideas",
             "name": "Rich Ideas (500+ words)",
             "scope": "brain",
@@ -221,6 +253,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "pillar": "",
                 "section": "",
                 "format": "",
+                "location": "",
                 "ndaa": "",
                 "stage": "",
                 "source": "",
@@ -239,6 +272,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 _STATE_LOCK = threading.Lock()
 _BRAIN_CACHE: dict[str, Any] = {"t": 0.0, "data": None}
 _PUB_ARCHIVE_CACHE: dict[str, Any] = {"t": 0.0, "data": []}
+_X_PUB_ARCHIVE_CACHE: dict[str, Any] = {"t": 0.0, "data": []}
 
 _MATCH_STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "your", "how", "why",
@@ -348,6 +382,83 @@ def _scan_vault_published_archive(force: bool = False) -> list[dict[str, Any]]:
         })
     _PUB_ARCHIVE_CACHE["t"] = now
     _PUB_ARCHIVE_CACHE["data"] = out
+    return out
+
+
+def _scan_x_published_archive(force: bool = False) -> list[dict[str, Any]]:
+    """Read published X Articles from 03_Outputs/X/Published/ for Published & Analytics."""
+    now = time.time()
+    if not force and _X_PUB_ARCHIVE_CACHE["data"] and (now - _X_PUB_ARCHIVE_CACHE["t"]) < 120:
+        return _X_PUB_ARCHIVE_CACHE["data"]
+    if not os.path.isdir(X_PUBLISHED_DIR):
+        _X_PUB_ARCHIVE_CACHE["t"] = now
+        _X_PUB_ARCHIVE_CACHE["data"] = []
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        entries = sorted(os.listdir(X_PUBLISHED_DIR))
+    except OSError:
+        return _X_PUB_ARCHIVE_CACHE["data"]
+    for fn in entries:
+        if not fn.endswith(".md") or fn.startswith("_") or fn == "README.md" or "(conflict " in fn:
+            continue
+        full = os.path.join(X_PUBLISHED_DIR, fn)
+        if not os.path.isfile(full):
+            continue
+        try:
+            st_mtime = os.path.getmtime(full)
+            with open(full, encoding="utf-8", errors="ignore") as f:
+                raw = f.read(16000)
+        except OSError:
+            continue
+        fm, body = parse_frontmatter(raw)
+        if str(fm.get("visibility") or "").strip().lower() == "restricted":
+            continue
+        heading = _extract_first_heading(body)
+        title = str(fm.get("title") or "").strip() or heading or clean_filename_title(full)
+        subtitle = str(fm.get("subtitle") or fm.get("summary") or "").strip() or extract_excerpt(body, 160)
+        date_m = re.match(r"^(\d{4}-\d{2}-\d{2})[-_]", fn)
+        pub_date = str(
+            fm.get("published_date")
+            or fm.get("x_published_date")
+            or (date_m.group(1) if date_m else "")
+            or fm.get("updated")
+            or fm.get("created")
+            or ""
+        ).strip()[:10]
+        ts = 0
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", pub_date):
+            try:
+                d = datetime.date.fromisoformat(pub_date)
+                ts = int(datetime.datetime(d.year, d.month, d.day).timestamp())
+            except ValueError:
+                ts = int(st_mtime)
+        else:
+            pub_date = datetime.date.fromtimestamp(st_mtime).isoformat()
+            ts = int(st_mtime)
+        x_url = str(fm.get("x_url") or "").strip()
+        tags = [str(t) for t in fm["tags"]] if isinstance(fm.get("tags"), list) else []
+        out.append({
+            "title": title,
+            "heading": heading,
+            "subtitle": subtitle,
+            "date": pub_date,
+            "ts": ts,
+            "url": x_url,
+            "pillar": str(fm.get("pillar") or "").strip(),
+            "ndaa": str(fm.get("ndaa") or "").strip(),
+            "workflow": str(fm.get("workflow") or "write-first").strip().lower(),
+            "tags": tags,
+            "format": "x-article",
+            "channel": "x",
+            "section": "X Articles",
+            "source": "x-vault",
+            "vaultPath": _to_portable_path(full),
+            "wordCount": len(body.split()),
+        })
+    out.sort(key=lambda x: (x.get("ts", 0), x.get("date", "")), reverse=True)
+    _X_PUB_ARCHIVE_CACHE["t"] = now
+    _X_PUB_ARCHIVE_CACHE["data"] = out
     return out
 
 
@@ -638,24 +749,35 @@ def _normalize_location(
     stage: str = "",
 ) -> str:
     s = str(raw or "").strip().lower()
-    if s in ("substack", "non-substack"):
+    if s in ("substack", "x", "non-substack"):
         return s
+    if s in ("x-article", "x-articles", "twitter", "x article", "x articles"):
+        return "x"
     if s in ("permanent", "permanent-notes", "permanent notes", "off-substack", "non_substack", "non substack"):
         return "non-substack"
     rel = _to_portable_path(vault_path)
     if rel.startswith("05_Knowledge_Base/Permanent Notes/"):
         return "non-substack"
+    if rel.startswith("03_Outputs/X/"):
+        return "x"
     if isinstance(fm, dict):
         fm_loc = str(fm.get("location") or "").strip().lower()
-        if fm_loc in ("substack", "non-substack"):
+        if fm_loc in ("substack", "x", "non-substack"):
             return fm_loc
+        if fm_loc in ("x-article", "x-articles", "twitter"):
+            return "x"
         if fm_loc in ("permanent", "permanent-notes", "off-substack", "non_substack", "non substack"):
             return "non-substack"
         fm_target = str(fm.get("target") or "").strip().lower()
+        if fm_target == "x":
+            return "x"
         if fm_target in ("non-substack", "permanent", "permanent-notes", "knowledge-base", "off-substack"):
             return "non-substack"
+        fm_fmt = str(fm.get("format") or fm.get("content_type") or "").strip().lower()
+        if fm_fmt == "x-article":
+            return "x"
         fm_sub = str(fm.get("substack_status") or "").strip().lower()
-        if fm_sub in ("not-for-substack", "skipped"):
+        if fm_sub in ("not-for-substack", "skipped") and fm_target != "x":
             return "non-substack"
     return "substack"
 
@@ -664,6 +786,14 @@ def _queue_group_for_rel(rel_path: str) -> str:
     rel = _to_portable_path(rel_path)
     if rel.startswith("05_Knowledge_Base/Permanent Notes/"):
         return "Permanent Notes"
+    if rel.startswith("03_Outputs/X/Published/"):
+        return "X Published"
+    x_prefix = "03_Outputs/X/"
+    if rel.startswith(x_prefix):
+        sub = rel[len(x_prefix):]
+        if "/" not in sub:
+            return "Active"
+        return os.path.dirname(sub)
     prefix = "03_Outputs/Substack/"
     if not rel.startswith(prefix):
         return "Active"
@@ -734,6 +864,11 @@ def _resolve_source_note_wikilink(fm: dict[str, Any]) -> str:
             "02_Creation/Podcast_Prep",
             "05_Knowledge_Base/Permanent Notes",
             "01_Inbox/Quick_Captures",
+            "03_Outputs/Substack",
+            "03_Outputs/Substack/Published",
+            "03_Outputs/Substack/Queue/Standalone",
+            "03_Outputs/X",
+            "03_Outputs/X/Published",
         ):
             cand = os.path.join(VAULT, folder, f"{stem}.md")
             if os.path.isfile(cand):
@@ -741,19 +876,33 @@ def _resolve_source_note_wikilink(fm: dict[str, Any]) -> str:
     return ""
 
 
-def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", published_date: str = "") -> None:
-    """Back-sync substack_status (+ substack_url/date on publish) to upstream Pages/ source note."""
+def _sync_upstream_source(
+    source_path: str,
+    stage: str,
+    substack_url: str = "",
+    published_date: str = "",
+    *,
+    channel: str = "substack",
+) -> None:
+    """Back-sync substack_status or x_status (+ canonical URL/date on publish) to upstream source note."""
     if not source_path:
         return
     portable = _to_portable_path(source_path)
     if portable.startswith("drive:") or _is_blocked_rel(portable):
         return
-    if not portable.startswith(("02_Creation/", "05_Knowledge_Base/Permanent Notes/", "01_Inbox/")):
+    is_x = (channel or "substack").strip().lower() == "x"
+    allowed_prefixes = ("02_Creation/", "05_Knowledge_Base/Permanent Notes/", "01_Inbox/")
+    if is_x and portable.startswith("03_Outputs/Substack/") and not portable.startswith("03_Outputs/Substack/Published/"):
+        allowed = True
+    else:
+        allowed = portable.startswith(allowed_prefixes)
+    if not allowed:
         return
     abs_path = os.path.realpath(_resolve_portable_path(portable))
     if not abs_path.startswith(VAULT + os.sep) or not os.path.isfile(abs_path):
         return
 
+    not_for_val = "not-for-x" if is_x else "not-for-substack"
     status_map = {
         "idea": "idea",
         "outline": "outline",
@@ -762,13 +911,18 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
         "scheduled": "scheduled",
         "published": "published",
         "completed": "skipped",
-        "permanent": "not-for-substack",
+        "permanent": not_for_val,
         "not-for-substack": "not-for-substack",
+        "not-for-x": "not-for-x",
         "archived": "archived",
     }
-    sub_status = status_map.get((stage or "").lower())
-    if not sub_status:
+    ch_status = status_map.get((stage or "").lower())
+    if not ch_status:
         return
+
+    status_key = "x_status" if is_x else "substack_status"
+    url_key = "x_url" if is_x else "substack_url"
+    date_key = "x_published_date" if is_x else "substack_published_date"
 
     try:
         with open(abs_path, encoding="utf-8") as f:
@@ -784,12 +938,12 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
             f'title: "{stem.replace(chr(34), chr(39))}"',
             "type: concept",
             "status: active",
-            f"substack_status: {sub_status}",
+            f"{status_key}: {ch_status}",
         ]
         if substack_url:
-            new_lines.append(f'substack_url: "{substack_url}"')
-        if sub_status == "published":
-            new_lines.append(f"substack_published_date: {pub_date_val}")
+            new_lines.append(f'{url_key}: "{substack_url}"')
+        if ch_status == "published":
+            new_lines.append(f"{date_key}: {pub_date_val}")
         new_lines.append(f"updated: {datetime.date.today().isoformat()}")
         _atomic_write_text(abs_path, "---\n" + "\n".join(new_lines) + "\n---\n\n" + raw)
         return
@@ -810,12 +964,12 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
                 return
         lines.append(f"{key}: {quoted}")
 
-    set_kv("substack_status", sub_status)
+    set_kv(status_key, ch_status)
     if substack_url:
-        set_kv("substack_url", substack_url)
-    if sub_status == "published":
-        if published_date or not any(re.match(r"^substack_published_date\s*:\s*\S+", ln) for ln in lines):
-            set_kv("substack_published_date", pub_date_val)
+        set_kv(url_key, substack_url)
+    if ch_status == "published":
+        if published_date or not any(re.match(rf"^{re.escape(date_key)}\s*:\s*\S+", ln) for ln in lines):
+            set_kv(date_key, pub_date_val)
     set_kv("updated", datetime.date.today().isoformat())
 
     if lines != orig_lines:
@@ -823,17 +977,19 @@ def _sync_upstream_source(source_path: str, stage: str, substack_url: str = "", 
 
 
 def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
-    """Safely update YAML frontmatter keys in a vault draft or permanent note while keeping body intact."""
+    """Safely update YAML frontmatter keys in a vault draft (Substack, X) or permanent note while keeping body intact."""
     abs_path = _resolve_portable_path(path)
     if not abs_path or not os.path.isfile(abs_path):
         return
-    # Safety guard: only write inside 03_Outputs/Substack/ or 05_Knowledge_Base/Permanent Notes/
+    # Safety guard: only write inside 03_Outputs/Substack/, 03_Outputs/X/, or 05_Knowledge_Base/Permanent Notes/
     real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
+    real_x = os.path.realpath(X_DRAFTS_DIR)
     real_perm = os.path.realpath(PERMANENT_NOTES_DIR)
     real_target = os.path.realpath(abs_path)
     in_drafts = real_target.startswith(real_drafts + os.sep)
+    in_x = real_target.startswith(real_x + os.sep)
     in_perm = real_target.startswith(real_perm + os.sep)
-    if not (in_drafts or in_perm):
+    if not (in_drafts or in_x or in_perm):
         return
     try:
         with open(real_target, encoding="utf-8") as f:
@@ -843,20 +999,28 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
 
     loc_val = _normalize_location(updates.get("location"), path)
     is_non_substack = loc_val == "non-substack"
+    is_x = loc_val == "x"
 
     m = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", raw, re.DOTALL)
     if not m:
         st_raw = str(updates.get("stage", "drafting"))
+        mapped_st = "draft" if st_raw == "drafting" else st_raw
         title_clean = _clean_yaml_scalar(updates.get("title", "")).replace('"', "'")
         fm_lines = [
             f'title: "{title_clean}"',
             f'type: {"permanent" if is_non_substack else "output"}',
             f'location: {loc_val}',
-            f'status: {"draft" if st_raw == "drafting" else st_raw}',
+            f'status: {mapped_st}',
             f'updated: {datetime.date.today().isoformat()}',
         ]
         if is_non_substack:
             fm_lines.append("substack_status: not-for-substack")
+        elif is_x:
+            fm_lines.insert(2, "target: x")
+            fm_lines.insert(3, "format: x-article")
+            fm_lines.append(f'x_status: {"skipped" if st_raw == "completed" else mapped_st}')
+            if str(updates.get("xUrl") or "").strip():
+                fm_lines.append(f'x_url: "{_clean_yaml_scalar(updates.get("xUrl")).replace(chr(34), chr(39))}"')
         else:
             fm_lines.insert(2, "target: substack")
             if st_raw == "completed":
@@ -907,6 +1071,10 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
         if is_non_substack:
             set_kv("type", "permanent")
             set_kv("substack_status", "not-for-substack")
+        elif is_x:
+            set_kv("type", "output")
+            set_kv("target", "x")
+            set_kv("format", "x-article")
         else:
             set_kv("type", "output")
             set_kv("target", "substack")
@@ -916,19 +1084,29 @@ def _update_vault_frontmatter(path: str, updates: dict[str, Any]) -> None:
         set_kv("status", mapped_status)
         if is_non_substack:
             set_kv("substack_status", "not-for-substack")
+        elif is_x:
+            set_kv("x_status", "skipped" if st_val == "completed" else mapped_status)
         elif st_val == "completed":
             set_kv("substack_status", "skipped")
         elif any(re.match(r"^substack_status\s*:", ln) for ln in lines):
             set_kv("substack_status", mapped_status)
     if "pillar" in updates:
         set_kv("pillar", str(updates["pillar"]))
-    if "section" in updates and not is_non_substack:
+    if "section" in updates and not is_non_substack and not is_x:
         set_kv("newsletter_section", str(updates["section"]))
     if "format" in updates:
-        set_kv("content_type", str(updates["format"]))
+        set_kv("content_type", "x-article" if is_x else str(updates["format"]))
+        if is_x:
+            set_kv("format", "x-article")
+    if "workflow" in updates and not is_non_substack:
+        wf_val = str(updates["workflow"] or "").strip().lower()
+        if wf_val in WORKFLOWS:
+            set_kv("workflow", wf_val)
     if "ndaa" in updates:
         set_kv("ndaa", str(updates["ndaa"]))
-    if "substackUrl" in updates and not is_non_substack:
+    if "xUrl" in updates and is_x:
+        set_kv("x_url", str(updates["xUrl"] or ""))
+    if "substackUrl" in updates and not is_non_substack and not is_x:
         u_val = str(updates["substackUrl"])
         is_live_u = "/p/" in u_val or "substack.com/@" in u_val
         if is_live_u or any(re.match(r"^substack_url\s*:", ln) for ln in lines):
@@ -975,17 +1153,17 @@ def _configured_lenses(cfg: dict[str, Any] | None = None) -> list[str]:
 
 
 def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None) -> str:
-    """Copy-and-compile a vault note inside 03_Outputs/Substack/ (or Queue/), or 05_Knowledge_Base/Permanent Notes/.
+    """Copy-and-compile a vault note inside 03_Outputs/Substack/, 03_Outputs/X/, or 05_Knowledge_Base/Permanent Notes/.
 
-    If item['location'] == 'non-substack', writes directly to 05_Knowledge_Base/Permanent Notes/
-    with type: permanent, location: non-substack, and substack_status: not-for-substack.
-    If item['sourcePath'] points to an existing vault note (e.g. Concepts_&_Themes/Pages/),
-    preserves its full body and topical metadata instead of creating an empty skeleton,
-    and returns a portable vault-relative path.
+    - location == 'non-substack': writes directly to 05_Knowledge_Base/Permanent Notes/.
+    - location == 'x': writes to 03_Outputs/X/Queue/ (idea/outline) or 03_Outputs/X/ (active),
+      following 99_System/Templates/10_X_Article_Draft.md frontmatter and structure.
+    - location == 'substack': writes to 03_Outputs/Substack/Queue/<Series|Standalone>/ or 03_Outputs/Substack/.
     """
     stage = str(item.get("stage") or "outline").lower()
     location = _normalize_location(item.get("location"))
     is_non_substack = location == "non-substack"
+    is_x = location == "x"
     src_portable = _to_portable_path(str(item.get("sourcePath") or ""))
     src_abs = _resolve_portable_path(src_portable) if src_portable else ""
 
@@ -1000,6 +1178,8 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
 
     if is_non_substack:
         subdir = PERMANENT_NOTES_DIR
+    elif is_x:
+        subdir = X_QUEUE_DIR if stage in ("idea", "outline") else X_DRAFTS_DIR
     elif stage in ("idea", "outline") and src_portable:
         # Route queued/outlined items from source notes into Queue/ (using optional seriesRoutes tag mapping)
         src_tags_low = {str(t).lower() for t in (src_fm.get("tags") or []) if isinstance(src_fm.get("tags"), list)}
@@ -1016,7 +1196,8 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
         subdir = SUBSTACK_DRAFTS_DIR
 
     os.makedirs(subdir, exist_ok=True)
-    base = _slugify_filename(item.get("title") or "Untitled Draft")
+    default_stem = "X Article Draft" if is_x else "Substack Draft"
+    base = _slugify_filename(item.get("title") or f"{default_stem} {datetime.date.today().isoformat()}")
     dest = os.path.join(subdir, f"{base}.md")
     counter = 2
     while os.path.exists(dest):
@@ -1029,12 +1210,16 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
     subtitle = _clean_yaml_scalar(item.get("subtitle") or src_fm.get("subtitle") or "").replace('"', '\\"')
     summary = _clean_yaml_scalar(src_fm.get("summary") or item.get("subtitle") or extract_excerpt(src_body, 180) or "").replace('"', '\\"')
     pillar = _clean_yaml_scalar(item.get("pillar") or _default_pillar_name(cfg)).replace('"', '\\"')
-    fmt = _clean_yaml_scalar(item.get("format") or "article")
-    section = _clean_yaml_scalar(item.get("section") or _default_section_name(cfg, fmt)).replace('"', '\\"')
+    fmt = "x-article" if is_x else _clean_yaml_scalar(item.get("format") or "article")
+    section = "X Articles" if is_x else _clean_yaml_scalar(item.get("section") or _default_section_name(cfg, fmt)).replace('"', '\\"')
     ndaa = _clean_yaml_scalar(item.get("ndaa") or "").replace('"', '\\"')
     audience = _clean_yaml_scalar(item.get("audience") or src_fm.get("audience") or "").replace('"', '\\"')
     target_date_val = _clean_yaml_scalar(item.get("targetDate") or "").replace('"', '\\"')
     substack_url_val = _clean_yaml_scalar(item.get("substackUrl") or "").replace('"', '\\"')
+    x_url_val = _clean_yaml_scalar(item.get("xUrl") or "").replace('"', '\\"')
+    workflow_val = str(item.get("workflow") or "").strip().lower()
+    if workflow_val not in WORKFLOWS:
+        workflow_val = "cross-post" if (is_x and src_portable.startswith("03_Outputs/Substack/")) else "write-first"
     src_note_name = _clean_yaml_scalar(os.path.splitext(os.path.basename(src_abs))[0] if src_abs else "")
     notes_text = str(item.get("notes") or "").strip()
 
@@ -1050,19 +1235,21 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
     status_val = stage_status_map.get(stage, "outline")
     completed_date_val = _clean_yaml_scalar(item.get("completedDate") or "").replace('"', '\\"')
     completed_dest_val = _clean_yaml_scalar(item.get("completedDestination") or "").replace('"', '\\"')
-    format_val = "podcast" if fmt == "podcast" else "essay"
+    format_val = "x-article" if is_x else ("podcast" if fmt == "podcast" else "essay")
     tag_map = {
         "article": "substack-essay",
+        "x-article": "x-article",
         "note": "substack-note",
         "podcast": "substack-podcast",
         "video": "substack-video",
         "live": "substack-live",
     }
-    tags = [] if is_non_substack else [tag_map.get(fmt, "substack-essay")]
+    tags = [] if is_non_substack else [tag_map.get(fmt, "x-article" if is_x else "substack-essay")]
+    skip_cross_tags = {"substack-essay", "substack-note", "substack-podcast", "substack-video", "substack-live"} if is_x else set()
     if isinstance(src_fm.get("tags"), list):
         for t in src_fm["tags"]:
             ts = str(t).strip()
-            if ts and ts.lower() != "null" and ts not in tags:
+            if ts and ts.lower() != "null" and ts.lower() not in skip_cross_tags and ts not in tags:
                 tags.append(ts)
     if ndaa and f"lens-{ndaa.lower()}" not in {t.lower() for t in tags} and f"ndaa-{ndaa.lower()}" not in {t.lower() for t in tags}:
         tags.append(f"lens-{ndaa.lower()}")
@@ -1095,6 +1282,38 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
                 lines.append(f'completed_date: "{completed_date_val}"')
             if completed_dest_val:
                 lines.append(f'completed_destination: "{completed_dest_val}"')
+    elif is_x:
+        lines = [
+            "---",
+            f'id: "{now_id}"',
+            f'title: "{title}"',
+            "type: output",
+            "format: x-article",
+            "content_type: x-article",
+            f"status: {status_val}",
+            "location: x",
+            "visibility: public",
+            f'created: "{today}"',
+            f'updated: "{today}"',
+            f'summary: "{summary}"',
+            "target: x",
+            "destinations:",
+            "  - x",
+            f'x_status: {"skipped" if stage == "completed" else status_val}',
+            f'x_url: "{x_url_val}"',
+            f'subtitle: "{subtitle}"',
+            f'pillar: "{pillar}"',
+            f'ndaa: "{ndaa}"',
+            f'target_date: "{target_date_val}"',
+            f"workflow: {workflow_val}",
+        ]
+        if audience:
+            lines.append(f'audience: "{audience}"')
+        if stage == "completed":
+            if completed_date_val:
+                lines.append(f'completed_date: "{completed_date_val}"')
+            if completed_dest_val:
+                lines.append(f'completed_destination: "{completed_dest_val}"')
     else:
         lines = [
             "---",
@@ -1116,7 +1335,7 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
             f'newsletter_section: "{section}"',
             f'target_date: "{target_date_val}"',
             f'substack_url: "{substack_url_val}"',
-            "workflow: write-first",
+            f"workflow: {workflow_val}",
         ]
         if stage == "completed":
             lines.append("substack_status: skipped")
@@ -1141,7 +1360,19 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
     lines.append("")
 
     if src_body.strip():
-        lines.append(src_body.lstrip("\n"))
+        body_clean = src_body.lstrip("\n")
+        lines.append(body_clean)
+        if is_x and not re.search(r"^##\s+Companion\s+X\s+Promo\s+Post\b", body_clean, re.IGNORECASE | re.MULTILINE):
+            lines.extend([
+                "",
+                "---",
+                "",
+                "## Companion X Promo Post (Optional)",
+                "<!-- Feed teaser post to share when the X Article goes live (short hook + 2–3 takeaway bullets + link). -->",
+                "",
+                "> [Draft 1–3 line feed hook here]",
+                "",
+            ])
     else:
         lines.append(f"# {item.get('title') or 'Untitled'}")
         lines.append("")
@@ -1153,6 +1384,30 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
                 "## Core Idea",
                 "",
                 "## Notes & Connections",
+                "",
+            ])
+        elif is_x:
+            lines.extend([
+                "<!-- 1: Single-sentence hook (~10–14 words: sharp claim, moment, or surprising insight). -->",
+                "",
+                "<!-- 3: Three crisp sentences establishing context, stakes, and who this matters for. -->",
+                "",
+                "<!-- 1: One punchy thesis sentence stating what the reader will walk away with. -->",
+                "",
+                "## Subhead 1 — First Main Takeaway",
+                "",
+                "## Subhead 2 — Second Main Takeaway",
+                "",
+                "## Subhead 3 — Third Main Takeaway",
+                "",
+                "## Final Takeaway / Call to Conversation",
+                "",
+                "---",
+                "",
+                "## Companion X Promo Post (Optional)",
+                "<!-- Feed teaser post to share when the X Article goes live (short hook + 2–3 takeaway bullets + link). -->",
+                "",
+                "> [Draft 1–3 line feed hook here]",
                 "",
             ])
         elif fmt == "podcast":
@@ -1196,26 +1451,34 @@ def _create_vault_draft(item: dict[str, Any], cfg: dict[str, Any] | None = None)
 
     _atomic_write_text(dest, "\n".join(lines))
     if src_portable:
-        _sync_upstream_source(src_portable, "permanent" if is_non_substack else stage)
+        if is_x:
+            _sync_upstream_source(src_portable, stage, x_url_val, channel="x")
+        else:
+            _sync_upstream_source(src_portable, "permanent" if is_non_substack else stage, channel="substack")
     return _to_portable_path(dest)
 
 
 def _promote_item_to_active(item: dict[str, Any]) -> bool:
-    """Move a queued draft from 03_Outputs/Substack/Queue/... up to 03_Outputs/Substack/ root."""
+    """Move a queued draft from 03_Outputs/Substack/Queue/... or 03_Outputs/X/Queue/... up to Active Desk."""
     rel = _to_portable_path(item.get("vaultPath") or "")
-    if not rel.startswith("03_Outputs/Substack/Queue/"):
+    if rel.startswith("03_Outputs/X/Queue/"):
+        queue_dir, active_dir, channel = X_QUEUE_DIR, X_DRAFTS_DIR, "x"
+    elif rel.startswith("03_Outputs/Substack/Queue/"):
+        queue_dir, active_dir, channel = SUBSTACK_QUEUE_DIR, SUBSTACK_DRAFTS_DIR, "substack"
+    else:
         return False
+
     src_abs = os.path.realpath(_resolve_portable_path(rel))
-    real_queue = os.path.realpath(SUBSTACK_QUEUE_DIR)
+    real_queue = os.path.realpath(queue_dir)
     if not src_abs.startswith(real_queue + os.sep) or not os.path.isfile(src_abs):
         return False
 
     base_name = os.path.basename(src_abs)
     stem, ext = os.path.splitext(base_name)
-    dest = os.path.join(SUBSTACK_DRAFTS_DIR, base_name)
+    dest = os.path.join(active_dir, base_name)
     counter = 2
     while os.path.exists(dest):
-        dest = os.path.join(SUBSTACK_DRAFTS_DIR, f"{stem} ({counter}){ext}")
+        dest = os.path.join(active_dir, f"{stem} ({counter}){ext}")
         counter += 1
 
     shutil.move(src_abs, dest)
@@ -1227,8 +1490,63 @@ def _promote_item_to_active(item: dict[str, Any]) -> bool:
     item["updatedAt"] = int(time.time())
     _update_vault_frontmatter(new_rel, item)
     if item.get("sourcePath"):
-        _sync_upstream_source(item["sourcePath"], item["stage"], item.get("substackUrl") or "")
+        url_val = item.get("xUrl") if channel == "x" else item.get("substackUrl")
+        _sync_upstream_source(item["sourcePath"], item["stage"], str(url_val or ""), channel=channel)
     return True
+
+
+def _publish_x_item(item: dict[str, Any], x_url: str = "", published_date: str = "") -> tuple[bool, str]:
+    """Mark an X Article item Published, sync YAML frontmatter, and move file to 03_Outputs/X/Published/."""
+    clean_url = str(x_url or item.get("xUrl") or "").strip()
+    pub_date = str(published_date or item.get("publishedDate") or "").strip()[:10] or datetime.date.today().isoformat()
+
+    item["stage"] = "published"
+    item["location"] = "x"
+    item["format"] = "x-article"
+    if clean_url:
+        item["xUrl"] = clean_url
+    item["publishedDate"] = pub_date
+    item["updatedAt"] = int(time.time())
+
+    rel = _to_portable_path(item.get("vaultPath") or "")
+    moved = False
+    dest_rel = rel
+
+    if rel and rel.startswith("03_Outputs/X/"):
+        _update_vault_frontmatter(rel, item)
+        if not rel.startswith("03_Outputs/X/Published/"):
+            src_abs = os.path.realpath(_resolve_portable_path(rel))
+            real_x = os.path.realpath(X_DRAFTS_DIR)
+            real_x_pub = os.path.realpath(X_PUBLISHED_DIR)
+            if (
+                src_abs.startswith(real_x + os.sep)
+                and not src_abs.startswith(real_x_pub + os.sep)
+                and os.path.isfile(src_abs)
+            ):
+                os.makedirs(X_PUBLISHED_DIR, exist_ok=True)
+                base_name = os.path.basename(src_abs)
+                stem, ext = os.path.splitext(base_name)
+                dest = os.path.join(X_PUBLISHED_DIR, base_name)
+                counter = 2
+                while os.path.exists(dest):
+                    dest = os.path.join(X_PUBLISHED_DIR, f"{stem} ({counter}){ext}")
+                    counter += 1
+                shutil.move(src_abs, dest)
+                dest_rel = _to_portable_path(dest)
+                item["vaultPath"] = dest_rel
+                item["queueGroup"] = "X Published"
+                if str(item.get("id") or "").startswith("vault_"):
+                    item["id"] = f"vault_{hashlib.sha1(dest_rel.encode('utf-8')).hexdigest()[:10]}"
+                moved = True
+                rationale = f'Published X Article "{item.get("title") or stem}" via bnleez Press'
+                _append_change_log(rel, dest_rel, rationale, heading="bnleez Press X Article Published")
+
+    if item.get("sourcePath"):
+        _sync_upstream_source(item["sourcePath"], "published", clean_url, pub_date, channel="x")
+
+    _X_PUB_ARCHIVE_CACHE["t"] = 0.0
+    _BRAIN_CACHE["t"] = 0.0
+    return moved, dest_rel
 
 
 def _append_change_log(orig_rel: str, dest_rel: str, rationale: str, heading: str = "bnleez Press Archive") -> None:
@@ -1253,14 +1571,18 @@ def _append_change_log(orig_rel: str, dest_rel: str, rationale: str, heading: st
 
 
 def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserve_stage: bool = False) -> None:
-    """Convert a Substack draft's YAML frontmatter into a clean non-Substack permanent note."""
+    """Convert a Substack or X draft's YAML frontmatter into a clean permanent note."""
     abs_path = _resolve_portable_path(path)
     if not abs_path or not os.path.isfile(abs_path):
         return
     real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
     real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
+    real_x = os.path.realpath(X_DRAFTS_DIR)
+    real_x_pub = os.path.realpath(X_PUBLISHED_DIR)
     real_target = os.path.realpath(abs_path)
-    if not real_target.startswith(real_drafts + os.sep) or real_target.startswith(real_pub + os.sep):
+    in_sub = real_target.startswith(real_drafts + os.sep) and not real_target.startswith(real_pub + os.sep)
+    in_x = real_target.startswith(real_x + os.sep) and not real_target.startswith(real_x_pub + os.sep)
+    if not (in_sub or in_x):
         return
     try:
         with open(real_target, encoding="utf-8") as f:
@@ -1289,6 +1611,8 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
             "substack_status: not-for-substack",
             f'updated: "{today}"',
         ]
+        if in_x:
+            fm_lines.append("x_status: not-for-x")
         _atomic_write_text(real_target, "---\n" + "\n".join(fm_lines) + "\n---\n\n" + raw)
         return
 
@@ -1303,13 +1627,14 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
             "completed_date",
             "completed_destination",
         }
-    strip_if_empty = {"substack_url", "substack_draft_url"}
-    substack_auto_tags = {
+    strip_if_empty = {"substack_url", "substack_draft_url", "x_url"}
+    auto_channel_tags = {
         "substack-essay",
         "substack-note",
         "substack-podcast",
         "substack-video",
         "substack-live",
+        "x-article",
     }
 
     lines: list[str] = []
@@ -1325,10 +1650,10 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
             if key in strip_always:
                 i += 1
                 continue
-            if key == "target" and val_unquoted == "substack":
+            if key == "target" and val_unquoted in ("substack", "x"):
                 i += 1
                 continue
-            if key == "workflow" and val_unquoted == "write-first":
+            if key == "workflow" and val_unquoted in ("write-first", "cross-post"):
                 i += 1
                 continue
             if key in strip_if_empty and not val_unquoted:
@@ -1337,7 +1662,7 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
             if key == "tags":
                 if val_raw.startswith("[") and val_raw.endswith("]"):
                     inner = [t.strip() for t in val_raw[1:-1].split(",") if t.strip()]
-                    kept = [t for t in inner if t.strip('"').strip("'").strip().lower() not in substack_auto_tags]
+                    kept = [t for t in inner if t.strip('"').strip("'").strip().lower() not in auto_channel_tags]
                     lines.append(f"tags: [{', '.join(kept)}]" if kept else "tags: []")
                     i += 1
                     continue
@@ -1346,7 +1671,7 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
                     j = i + 1
                     while j < len(fm_lines_in) and re.match(r"^\s+-\s+", fm_lines_in[j]):
                         item_val = re.sub(r"^\s+-\s+", "", fm_lines_in[j]).strip().strip('"').strip("'").strip().lower()
-                        if item_val not in substack_auto_tags:
+                        if item_val not in auto_channel_tags:
                             tag_items.append(fm_lines_in[j])
                         j += 1
                     if tag_items:
@@ -1379,6 +1704,8 @@ def _prepare_permanent_note_frontmatter(path: str, item: dict[str, Any], preserv
     set_kv("status", target_status)
     set_kv("location", "non-substack")
     set_kv("substack_status", "not-for-substack")
+    if in_x:
+        set_kv("x_status", "not-for-x")
     set_kv("updated", today)
     _atomic_write_text(real_target, "---\n" + "\n".join(lines) + "\n---\n" + body)
 
@@ -1389,7 +1716,7 @@ def _relocate_item_for_location(
     cfg: dict[str, Any] | None = None,
     reason: str = "",
 ) -> tuple[bool, str]:
-    """Automatically sync a tracked item's .md file between 03_Outputs/Substack/ and 05_Knowledge_Base/Permanent Notes/."""
+    """Automatically sync a tracked item's .md file across 03_Outputs/Substack/, 03_Outputs/X/, and Permanent Notes."""
     loc = _normalize_location(new_location)
     rel = _to_portable_path(item.get("vaultPath") or "")
     if not rel:
@@ -1397,45 +1724,47 @@ def _relocate_item_for_location(
 
     real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
     real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
+    real_x = os.path.realpath(X_DRAFTS_DIR)
+    real_x_pub = os.path.realpath(X_PUBLISHED_DIR)
     real_perm = os.path.realpath(PERMANENT_NOTES_DIR)
     src_abs = os.path.realpath(_resolve_portable_path(rel))
     if not os.path.isfile(src_abs):
         return False, ""
 
+    # Never relocate canonical published archives
+    if (
+        rel.startswith("03_Outputs/Substack/Published/")
+        or rel.startswith("03_Outputs/X/Published/")
+        or src_abs.startswith(real_pub + os.sep)
+        or src_abs.startswith(real_x_pub + os.sep)
+    ):
+        return False, ""
+
+    in_sub = src_abs.startswith(real_drafts + os.sep)
+    in_x = src_abs.startswith(real_x + os.sep)
+    in_perm = src_abs.startswith(real_perm + os.sep)
+    if not (in_sub or in_x or in_perm):
+        return False, ""
+
+    stage = str(item.get("stage") or "outline").lower()
+
     if loc == "non-substack":
-        if not rel.startswith("03_Outputs/Substack/") or rel.startswith("03_Outputs/Substack/Published/"):
-            return False, ""
-        if not src_abs.startswith(real_drafts + os.sep) or src_abs.startswith(real_pub + os.sep):
+        if in_perm:
             return False, ""
         _prepare_permanent_note_frontmatter(rel, item, preserve_stage=True)
-        os.makedirs(PERMANENT_NOTES_DIR, exist_ok=True)
-        base_name = os.path.basename(src_abs)
-        stem, ext = os.path.splitext(base_name)
-        dest = os.path.join(PERMANENT_NOTES_DIR, base_name)
-        counter = 2
-        while os.path.exists(dest):
-            dest = os.path.join(PERMANENT_NOTES_DIR, f"{stem} ({counter}){ext}")
-            counter += 1
-        shutil.move(src_abs, dest)
-        dest_rel = _to_portable_path(dest)
-        item["vaultPath"] = dest_rel
-        item["queueGroup"] = "Permanent Notes"
-        if str(item.get("id") or "").startswith("vault_"):
-            item["id"] = f"vault_{hashlib.sha1(dest_rel.encode('utf-8')).hexdigest()[:10]}"
-        rationale = reason.strip() or f'Switched "{item.get("title") or stem}" location to Non-Substack (Permanent Notes) via bnleez Press'
-        _append_change_log(rel, dest_rel, rationale, heading="bnleez Press Location Change")
-        return True, dest_rel
-
-    # Switching from Non-Substack (Permanent Notes) -> Substack
-    if not rel.startswith("05_Knowledge_Base/Permanent Notes/"):
-        return False, ""
-    if not src_abs.startswith(real_perm + os.sep):
-        return False, ""
-    stage = str(item.get("stage") or "outline").lower()
-    if stage in ("idea", "outline"):
-        target_dir = os.path.join(SUBSTACK_QUEUE_DIR, "Standalone")
+        target_dir = PERMANENT_NOTES_DIR
+        loc_desc = "Permanent Notes"
+    elif loc == "x":
+        if in_x:
+            return False, ""
+        target_dir = X_QUEUE_DIR if stage in ("idea", "outline") else X_DRAFTS_DIR
+        loc_desc = "X Articles"
     else:
-        target_dir = SUBSTACK_DRAFTS_DIR
+        if in_sub:
+            return False, ""
+        target_dir = os.path.join(SUBSTACK_QUEUE_DIR, "Standalone") if stage in ("idea", "outline") else SUBSTACK_DRAFTS_DIR
+        loc_desc = "Substack"
+
     os.makedirs(target_dir, exist_ok=True)
     base_name = os.path.basename(src_abs)
     stem, ext = os.path.splitext(base_name)
@@ -1450,24 +1779,26 @@ def _relocate_item_for_location(
     item["queueGroup"] = _queue_group_for_rel(dest_rel)
     if str(item.get("id") or "").startswith("vault_"):
         item["id"] = f"vault_{hashlib.sha1(dest_rel.encode('utf-8')).hexdigest()[:10]}"
-    rationale = reason.strip() or f'Switched "{item.get("title") or stem}" location to Substack via bnleez Press'
+    rationale = reason.strip() or f'Switched "{item.get("title") or stem}" location to {loc_desc} via bnleez Press'
     _append_change_log(rel, dest_rel, rationale, heading="bnleez Press Location Change")
     return True, dest_rel
 
 
 def _move_item_to_permanent_notes(item: dict[str, Any], reason: str = "") -> tuple[bool, str]:
-    """Non-destructively move a Substack draft into 05_Knowledge_Base/Permanent Notes/."""
+    """Non-destructively move a Substack or X draft into 05_Knowledge_Base/Permanent Notes/."""
     rel = _to_portable_path(item.get("vaultPath") or "")
-    if not rel or not rel.startswith("03_Outputs/Substack/") or rel.startswith("03_Outputs/Substack/Published/"):
+    is_sub = rel.startswith("03_Outputs/Substack/") and not rel.startswith("03_Outputs/Substack/Published/")
+    is_x = rel.startswith("03_Outputs/X/") and not rel.startswith("03_Outputs/X/Published/")
+    if not (is_sub or is_x):
         return False, ""
     src_abs = os.path.realpath(_resolve_portable_path(rel))
     real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
     real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
-    if (
-        not src_abs.startswith(real_drafts + os.sep)
-        or src_abs.startswith(real_pub + os.sep)
-        or not os.path.isfile(src_abs)
-    ):
+    real_x = os.path.realpath(X_DRAFTS_DIR)
+    real_x_pub = os.path.realpath(X_PUBLISHED_DIR)
+    valid_sub = src_abs.startswith(real_drafts + os.sep) and not src_abs.startswith(real_pub + os.sep)
+    valid_x = src_abs.startswith(real_x + os.sep) and not src_abs.startswith(real_x_pub + os.sep)
+    if not (valid_sub or valid_x) or not os.path.isfile(src_abs):
         return False, ""
 
     _prepare_permanent_note_frontmatter(rel, item)
@@ -1483,46 +1814,62 @@ def _move_item_to_permanent_notes(item: dict[str, Any], reason: str = "") -> tup
 
     shutil.move(src_abs, dest)
     dest_rel = _to_portable_path(dest)
-    rationale = reason.strip() or f'Moved non-Substack keeper "{item.get("title") or stem}" to Permanent Notes via bnleez Press'
+    rationale = reason.strip() or f'Moved keeper "{item.get("title") or stem}" to Permanent Notes via bnleez Press'
     _append_change_log(rel, dest_rel, rationale, heading="bnleez Press Permanent Note")
     if item.get("sourcePath"):
-        _sync_upstream_source(item["sourcePath"], "permanent", "")
+        _sync_upstream_source(item["sourcePath"], "permanent", "", channel="x" if is_x else "substack")
     return True, dest_rel
 
 
 def _archive_item_files(item: dict[str, Any], reason: str = "") -> tuple[bool, str]:
-    """Non-destructively retire a vault draft: mark status: archived, move to 04_Archive/, log move."""
+    """Non-destructively retire a Substack or X vault draft: mark status: archived, move to 04_Archive/, log move."""
     rel = _to_portable_path(item.get("vaultPath") or "")
-    if not rel or not rel.startswith("03_Outputs/Substack/") or rel.startswith("03_Outputs/Substack/Published/"):
+    is_sub = rel.startswith("03_Outputs/Substack/") and not rel.startswith("03_Outputs/Substack/Published/")
+    is_x = rel.startswith("03_Outputs/X/") and not rel.startswith("03_Outputs/X/Published/")
+    if not (is_sub or is_x):
         return False, ""
     src_abs = os.path.realpath(_resolve_portable_path(rel))
-    real_drafts = os.path.realpath(SUBSTACK_DRAFTS_DIR)
-    real_pub = os.path.realpath(SUBSTACK_PUBLISHED_DIR)
+    if is_x:
+        real_root, real_pub, retired_dir, channel, label = (
+            os.path.realpath(X_DRAFTS_DIR),
+            os.path.realpath(X_PUBLISHED_DIR),
+            X_RETIRED_DIR,
+            "x",
+            "X Article draft",
+        )
+    else:
+        real_root, real_pub, retired_dir, channel, label = (
+            os.path.realpath(SUBSTACK_DRAFTS_DIR),
+            os.path.realpath(SUBSTACK_PUBLISHED_DIR),
+            SUBSTACK_RETIRED_DIR,
+            "substack",
+            "Substack draft",
+        )
     if (
-        not src_abs.startswith(real_drafts + os.sep)
+        not src_abs.startswith(real_root + os.sep)
         or src_abs.startswith(real_pub + os.sep)
         or not os.path.isfile(src_abs)
     ):
         return False, ""
 
-    # Mark frontmatter status: archived before moving (while still inside 03_Outputs/Substack/)
-    _update_vault_frontmatter(rel, {"stage": "archived"})
+    # Mark frontmatter status: archived before moving
+    _update_vault_frontmatter(rel, {"stage": "archived", "location": channel})
 
-    os.makedirs(SUBSTACK_RETIRED_DIR, exist_ok=True)
+    os.makedirs(retired_dir, exist_ok=True)
     base_name = os.path.basename(src_abs)
     stem, ext = os.path.splitext(base_name)
-    dest = os.path.join(SUBSTACK_RETIRED_DIR, base_name)
+    dest = os.path.join(retired_dir, base_name)
     counter = 2
     while os.path.exists(dest):
-        dest = os.path.join(SUBSTACK_RETIRED_DIR, f"{stem} ({counter}){ext}")
+        dest = os.path.join(retired_dir, f"{stem} ({counter}){ext}")
         counter += 1
 
     shutil.move(src_abs, dest)
     dest_rel = _to_portable_path(dest)
-    rationale = reason.strip() or f'Retired Substack draft "{item.get("title") or stem}" via bnleez Press'
+    rationale = reason.strip() or f'Retired {label} "{item.get("title") or stem}" via bnleez Press'
     _append_change_log(rel, dest_rel, rationale)
     if item.get("sourcePath"):
-        _sync_upstream_source(item["sourcePath"], "archived", "")
+        _sync_upstream_source(item["sourcePath"], "archived", "", channel=channel)
     return True, dest_rel
 
 
@@ -1565,7 +1912,7 @@ def _normalize_and_dedupe_manager(cfg: dict[str, Any]) -> bool:
                 # Merge duplicate from another machine, preserving richer fields
                 existing = seen_by_vault[new_vp]
                 if int(it.get("updatedAt") or 0) > int(existing.get("updatedAt") or 0):
-                    for k in ("title", "subtitle", "stage", "location", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "wordCount", "updatedAt"):
+                    for k in ("title", "subtitle", "stage", "location", "workflow", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "xUrl", "notes", "wordCount", "updatedAt"):
                         if it.get(k):
                             existing[k] = it[k]
                 for dict_k in ("checklist", "spinoffs"):
@@ -1585,164 +1932,227 @@ def _normalize_and_dedupe_manager(cfg: dict[str, Any]) -> bool:
 
 
 def _sync_vault_drafts_into_state(cfg: dict[str, Any]) -> bool:
-    """Recursively sync every draft .md in 03_Outputs/Substack/ (incl. Queue/, excl. Published/About)."""
-    if not os.path.isdir(SUBSTACK_DRAFTS_DIR):
-        return False
+    """Recursively sync every draft .md in 03_Outputs/Substack/ and 03_Outputs/X/ (incl. Queue/, excl. Published/About)."""
     changed = False
 
     # Reconcile tracked Studio cards whose draft file was manually moved into 05_Knowledge_Base/Permanent Notes/
-    # and refresh metadata for already-tracked Non-Substack cards living in Permanent Notes.
-    if os.path.isdir(PERMANENT_NOTES_DIR):
-        for it in cfg.get("items") or []:
-            vp = _to_portable_path(it.get("vaultPath") or "")
-            if (
-                vp.startswith("03_Outputs/Substack/")
-                and not vp.startswith("03_Outputs/Substack/Published/")
-                and it.get("stage") != "published"
-            ):
-                src_abs = _resolve_portable_path(vp)
-                perm_candidate = os.path.join(PERMANENT_NOTES_DIR, os.path.basename(vp))
-                if src_abs and not os.path.exists(src_abs) and os.path.isfile(perm_candidate):
-                    it["vaultPath"] = _to_portable_path(perm_candidate)
-                    it["location"] = "non-substack"
-                    it["format"] = "note"
-                    it["queueGroup"] = "Permanent Notes"
-                    it["ignoreAutoPublish"] = True
-                    changed = True
-                    vp = it["vaultPath"]
-            if vp.startswith("05_Knowledge_Base/Permanent Notes/"):
-                perm_abs = _resolve_portable_path(vp)
-                if perm_abs and os.path.isfile(perm_abs):
-                    try:
-                        with open(perm_abs, encoding="utf-8", errors="ignore") as pf:
-                            raw_p = pf.read(24000)
-                        fm_p, body_p = parse_frontmatter(raw_p)
-                        wc_p = len(body_p.split())
-                        dh_p = _extract_first_heading(body_p)
-                        if it.get("wordCount") != wc_p:
-                            it["wordCount"] = wc_p
-                            changed = True
-                        if dh_p and it.get("docHeading") != dh_p:
-                            it["docHeading"] = dh_p
-                            changed = True
-                        if it.get("location") != "non-substack":
-                            it["location"] = "non-substack"
-                            changed = True
-                        if it.get("queueGroup") != "Permanent Notes":
-                            it["queueGroup"] = "Permanent Notes"
-                            changed = True
-                    except OSError:
-                        pass
+    # or 03_Outputs/X/Published/, and refresh metadata for already-tracked Non-Substack / X Published cards.
+    for it in cfg.get("items") or []:
+        vp = _to_portable_path(it.get("vaultPath") or "")
+        if (
+            (vp.startswith("03_Outputs/Substack/") and not vp.startswith("03_Outputs/Substack/Published/"))
+            or (vp.startswith("03_Outputs/X/") and not vp.startswith("03_Outputs/X/Published/"))
+        ) and it.get("stage") != "published":
+            src_abs = _resolve_portable_path(vp)
+            if src_abs and not os.path.exists(src_abs):
+                if os.path.isdir(PERMANENT_NOTES_DIR):
+                    perm_candidate = os.path.join(PERMANENT_NOTES_DIR, os.path.basename(vp))
+                    if os.path.isfile(perm_candidate):
+                        it["vaultPath"] = _to_portable_path(perm_candidate)
+                        it["location"] = "non-substack"
+                        it["format"] = "note"
+                        it["queueGroup"] = "Permanent Notes"
+                        it["ignoreAutoPublish"] = True
+                        changed = True
+                        vp = it["vaultPath"]
+                if vp.startswith("03_Outputs/X/") and os.path.isdir(X_PUBLISHED_DIR):
+                    xpub_candidate = os.path.join(X_PUBLISHED_DIR, os.path.basename(vp))
+                    if os.path.isfile(xpub_candidate):
+                        it["vaultPath"] = _to_portable_path(xpub_candidate)
+                        it["location"] = "x"
+                        it["format"] = "x-article"
+                        it["stage"] = "published"
+                        it["queueGroup"] = "X Published"
+                        try:
+                            with open(xpub_candidate, encoding="utf-8", errors="ignore") as xf:
+                                fm_x, body_x = parse_frontmatter(xf.read(24000))
+                            if str(fm_x.get("x_url") or "").strip():
+                                it["xUrl"] = str(fm_x["x_url"]).strip()
+                            xp_date = str(fm_x.get("published_date") or fm_x.get("x_published_date") or "").strip()[:10]
+                            if xp_date:
+                                it["publishedDate"] = xp_date
+                            it["wordCount"] = len(body_x.split())
+                        except OSError:
+                            pass
+                        changed = True
+                        vp = it["vaultPath"]
+        if vp.startswith("05_Knowledge_Base/Permanent Notes/"):
+            perm_abs = _resolve_portable_path(vp)
+            if perm_abs and os.path.isfile(perm_abs):
+                try:
+                    with open(perm_abs, encoding="utf-8", errors="ignore") as pf:
+                        raw_p = pf.read(24000)
+                    fm_p, body_p = parse_frontmatter(raw_p)
+                    wc_p = len(body_p.split())
+                    dh_p = _extract_first_heading(body_p)
+                    if it.get("wordCount") != wc_p:
+                        it["wordCount"] = wc_p
+                        changed = True
+                    if dh_p and it.get("docHeading") != dh_p:
+                        it["docHeading"] = dh_p
+                        changed = True
+                    if it.get("location") != "non-substack":
+                        it["location"] = "non-substack"
+                        changed = True
+                    if it.get("queueGroup") != "Permanent Notes":
+                        it["queueGroup"] = "Permanent Notes"
+                        changed = True
+                except OSError:
+                    pass
+        elif vp.startswith("03_Outputs/X/Published/"):
+            xpub_abs = _resolve_portable_path(vp)
+            if xpub_abs and os.path.isfile(xpub_abs):
+                try:
+                    with open(xpub_abs, encoding="utf-8", errors="ignore") as xf:
+                        raw_x = xf.read(24000)
+                    fm_x, body_x = parse_frontmatter(raw_x)
+                    wc_x = len(body_x.split())
+                    if it.get("wordCount") != wc_x:
+                        it["wordCount"] = wc_x
+                        changed = True
+                    xu = str(fm_x.get("x_url") or "").strip()
+                    if xu and it.get("xUrl") != xu:
+                        it["xUrl"] = xu
+                        changed = True
+                    if it.get("queueGroup") != "X Published":
+                        it["queueGroup"] = "X Published"
+                        changed = True
+                except OSError:
+                    pass
 
     by_path = {_to_portable_path(it.get("vaultPath") or ""): it for it in cfg["items"] if it.get("vaultPath")}
 
-    for dirpath, dirnames, filenames in os.walk(SUBSTACK_DRAFTS_DIR):
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if not d.startswith(".") and d not in SKIP_SUBSTACK_DIRS
-        )
-        for fn in sorted(filenames):
-            if not fn.endswith(".md") or fn.startswith("_") or fn == "README.md" or "(conflict " in fn:
-                continue
-            full = os.path.join(dirpath, fn)
-            if not os.path.isfile(full):
-                continue
-            rel = _to_portable_path(full)
-            queue_group = _queue_group_for_rel(rel)
-            try:
-                mtime = int(os.path.getmtime(full))
-                with open(full, encoding="utf-8", errors="ignore") as f:
-                    raw = f.read(24000)
-            except OSError:
-                continue
+    walk_roots = [
+        (SUBSTACK_DRAFTS_DIR, SKIP_SUBSTACK_DIRS, "substack"),
+        (X_DRAFTS_DIR, SKIP_X_DIRS, "x"),
+    ]
+    for root_dir, skip_dirs, default_channel in walk_roots:
+        if not os.path.isdir(root_dir):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and d not in skip_dirs
+            )
+            for fn in sorted(filenames):
+                if not fn.endswith(".md") or fn.startswith("_") or fn == "README.md" or "(conflict " in fn:
+                    continue
+                full = os.path.join(dirpath, fn)
+                if not os.path.isfile(full):
+                    continue
+                rel = _to_portable_path(full)
+                queue_group = _queue_group_for_rel(rel)
+                try:
+                    mtime = int(os.path.getmtime(full))
+                    with open(full, encoding="utf-8", errors="ignore") as f:
+                        raw = f.read(24000)
+                except OSError:
+                    continue
 
-            fm, body = parse_frontmatter(raw)
-            if str(fm.get("visibility") or "").strip().lower() == "restricted":
-                continue
-            raw_status = str(fm.get("status") or "").strip().lower()
-            if raw_status in ("archived", "retired"):
-                continue
-            doc_heading = _extract_first_heading(body)
-            title = str(fm.get("title") or "").strip() or doc_heading or clean_filename_title(full)
-            subtitle = str(fm.get("subtitle") or "").strip()
-            tags = [str(t) for t in fm["tags"]] if isinstance(fm.get("tags"), list) else []
-            blob = (title + " " + subtitle + " " + body[:1500]).lower()
-            fmt = str(fm.get("content_type") or "").strip().lower()
-            if fmt not in FORMATS:
-                fmt = infer_format("Substack Drafts", len(body.split()), blob, tags)
-            pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags, pillars=cfg.get("pillars"))
-            section = str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt, sections=cfg.get("sections"))
-            ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags, lenses=_configured_lenses(cfg))
-            default_status = "outline" if queue_group != "Active" else "draft"
-            stage = _status_to_stage(str(fm.get("status") or default_status))
-            loc_val = _normalize_location(fm.get("location"), rel, fm=fm, stage=stage)
-            draft_url = str(fm.get("substack_draft_url") or fm.get("substack_url") or "").strip()
-            target_date = str(fm.get("target_date") or "").strip()
-            pub_date = str(fm.get("published_date") or fm.get("substack_published_date") or "").strip()[:10]
-            comp_date = str(fm.get("completed_date") or "").strip()[:10]
-            comp_dest = str(fm.get("completed_destination") or fm.get("disposition") or "").strip()
-            src_rel = _resolve_source_note_wikilink(fm)
-            wc = len(body.split())
+                fm, body = parse_frontmatter(raw)
+                if str(fm.get("visibility") or "").strip().lower() == "restricted":
+                    continue
+                raw_status = str(fm.get("status") or "").strip().lower()
+                if raw_status in ("archived", "retired"):
+                    continue
+                doc_heading = _extract_first_heading(body)
+                title = str(fm.get("title") or "").strip() or doc_heading or clean_filename_title(full)
+                subtitle = str(fm.get("subtitle") or "").strip()
+                tags = [str(t) for t in fm["tags"]] if isinstance(fm.get("tags"), list) else []
+                blob = (title + " " + subtitle + " " + body[:1500]).lower()
+                default_status = "outline" if queue_group != "Active" else "draft"
+                stage_src = str(fm.get("status") or (fm.get("x_status") if default_channel == "x" else "") or default_status)
+                stage = _status_to_stage(stage_src)
+                loc_val = _normalize_location(fm.get("location") or default_channel, rel, fm=fm, stage=stage)
+                is_x = loc_val == "x"
+                if is_x:
+                    fmt = "x-article"
+                else:
+                    fmt = str(fm.get("content_type") or "").strip().lower()
+                    if fmt not in FORMATS:
+                        fmt = infer_format("Substack Drafts", len(body.split()), blob, tags)
+                pillar = str(fm.get("pillar") or "").strip() or infer_pillar(blob, tags, pillars=cfg.get("pillars"))
+                section = "X Articles" if is_x else (str(fm.get("newsletter_section") or "").strip() or infer_section(pillar, fmt, sections=cfg.get("sections")))
+                ndaa = str(fm.get("ndaa") or "").strip() or infer_ndaa(blob, tags, lenses=_configured_lenses(cfg))
+                draft_url = str(fm.get("substack_draft_url") or fm.get("substack_url") or "").strip()
+                x_url = str(fm.get("x_url") or "").strip()
+                workflow_val = str(fm.get("workflow") or "").strip().lower()
+                if workflow_val not in WORKFLOWS:
+                    workflow_val = "write-first"
+                target_date = str(fm.get("target_date") or "").strip()
+                pub_date = str(fm.get("published_date") or (fm.get("x_published_date") if is_x else fm.get("substack_published_date")) or "").strip()[:10]
+                comp_date = str(fm.get("completed_date") or "").strip()[:10]
+                comp_dest = str(fm.get("completed_destination") or fm.get("disposition") or "").strip()
+                src_rel = _resolve_source_note_wikilink(fm)
+                wc = len(body.split())
 
-            if rel not in by_path:
-                item_id = f"vault_{hashlib.sha1(rel.encode('utf-8')).hexdigest()[:10]}"
-                item = {
-                    "id": item_id,
-                    "title": title,
-                    "docHeading": doc_heading,
-                    "subtitle": subtitle,
-                    "stage": stage,
-                    "location": loc_val,
-                    "format": fmt,
-                    "pillar": pillar,
-                    "section": section,
-                    "ndaa": ndaa,
-                    "targetDate": target_date,
-                    "publishedDate": pub_date,
-                    "completedDate": comp_date,
-                    "completedDestination": comp_dest,
-                    "substackUrl": draft_url,
-                    "vaultPath": rel,
-                    "queueGroup": queue_group,
-                    "sourcePath": src_rel,
-                    "notes": extract_excerpt(body, 320),
-                    "wordCount": wc,
-                    "checklist": {},
-                    "createdAt": str(fm.get("created") or datetime.date.today().isoformat()),
-                    "updatedAt": mtime,
-                }
-                cfg["items"].append(item)
-                by_path[rel] = item
-                changed = True
-            else:
-                existing = by_path[rel]
-                if existing.get("wordCount") != wc:
-                    existing["wordCount"] = wc
+                if rel not in by_path:
+                    item_id = f"vault_{hashlib.sha1(rel.encode('utf-8')).hexdigest()[:10]}"
+                    item = {
+                        "id": item_id,
+                        "title": title,
+                        "docHeading": doc_heading,
+                        "subtitle": subtitle,
+                        "stage": stage,
+                        "location": loc_val,
+                        "workflow": workflow_val,
+                        "format": fmt,
+                        "pillar": pillar,
+                        "section": section,
+                        "ndaa": ndaa,
+                        "targetDate": target_date,
+                        "publishedDate": pub_date,
+                        "completedDate": comp_date,
+                        "completedDestination": comp_dest,
+                        "substackUrl": "" if is_x else draft_url,
+                        "xUrl": x_url if is_x else "",
+                        "vaultPath": rel,
+                        "queueGroup": queue_group,
+                        "sourcePath": src_rel,
+                        "notes": extract_excerpt(body, 320),
+                        "wordCount": wc,
+                        "checklist": {},
+                        "createdAt": str(fm.get("created") or datetime.date.today().isoformat()),
+                        "updatedAt": mtime,
+                    }
+                    cfg["items"].append(item)
+                    by_path[rel] = item
                     changed = True
-                if existing.get("queueGroup") != queue_group:
-                    existing["queueGroup"] = queue_group
-                    changed = True
-                if doc_heading and existing.get("docHeading") != doc_heading:
-                    existing["docHeading"] = doc_heading
-                    changed = True
-                if subtitle and not existing.get("subtitle"):
-                    existing["subtitle"] = subtitle
-                    changed = True
-                if pub_date and not existing.get("publishedDate"):
-                    existing["publishedDate"] = pub_date
-                    changed = True
-                if comp_date and not existing.get("completedDate"):
-                    existing["completedDate"] = comp_date
-                    changed = True
-                if comp_dest and not existing.get("completedDestination"):
-                    existing["completedDestination"] = comp_dest
-                    changed = True
-                if src_rel and not existing.get("sourcePath"):
-                    existing["sourcePath"] = src_rel
-                    changed = True
-                if draft_url and not existing.get("substackUrl"):
-                    existing["substackUrl"] = draft_url
-                    changed = True
+                else:
+                    existing = by_path[rel]
+                    if existing.get("wordCount") != wc:
+                        existing["wordCount"] = wc
+                        changed = True
+                    if existing.get("queueGroup") != queue_group:
+                        existing["queueGroup"] = queue_group
+                        changed = True
+                    if doc_heading and existing.get("docHeading") != doc_heading:
+                        existing["docHeading"] = doc_heading
+                        changed = True
+                    if subtitle and not existing.get("subtitle"):
+                        existing["subtitle"] = subtitle
+                        changed = True
+                    if pub_date and not existing.get("publishedDate"):
+                        existing["publishedDate"] = pub_date
+                        changed = True
+                    if comp_date and not existing.get("completedDate"):
+                        existing["completedDate"] = comp_date
+                        changed = True
+                    if comp_dest and not existing.get("completedDestination"):
+                        existing["completedDestination"] = comp_dest
+                        changed = True
+                    if src_rel and not existing.get("sourcePath"):
+                        existing["sourcePath"] = src_rel
+                        changed = True
+                    if not is_x and draft_url and not existing.get("substackUrl"):
+                        existing["substackUrl"] = draft_url
+                        changed = True
+                    if is_x and x_url and not existing.get("xUrl"):
+                        existing["xUrl"] = x_url
+                        changed = True
+                    if workflow_val and not existing.get("workflow"):
+                        existing["workflow"] = workflow_val
+                        changed = True
     return changed
 
 
@@ -1760,16 +2170,19 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
 
     live = fetch_substack(force=force_sync, publication_url=pub_url)
 
-    # Enrich published posts with pillar, section, ndaa, and syndication share marks
+    # Enrich published posts (Substack live + X Articles vault archive) with pillar, section, ndaa, and syndication share marks
     pub_meta = cfg.get("publishedMeta") or {}
     synd_posts = synd.get("posts") or {}
     enriched_published: list[dict[str, Any]] = []
+    substack_match_live: list[dict[str, Any]] = []
     pillar_counts: dict[str, int] = {}
     section_counts: dict[str, int] = {}
     format_counts: dict[str, int] = {}
     ndaa_counts: dict[str, int] = {}
+    channel_counts: dict[str, int] = {"substack": 0, "x": 0}
     recent_pillar_counts: dict[str, int] = {}
     recent_format_counts: dict[str, int] = {}
+    recent_channel_counts: dict[str, int] = {"substack": 0, "x": 0}
 
     cutoff_30d = time.time() - 30 * 86400
 
@@ -1792,30 +2205,84 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
             "subtitle": subtitle,
             "date": p.get("date") or "",
             "ts": p.get("ts") or 0,
+            "channel": "substack",
             "format": meta.get("format") or kind,
             "pillar": pillar,
             "section": section,
             "ndaa": ndaa,
             "url": url,
+            "pubKey": url,
             "shares": shares,
             "taggedManually": bool(meta),
         }
         enriched_published.append(enriched)
+        substack_match_live.append(enriched)
 
         pillar_counts[pillar] = pillar_counts.get(pillar, 0) + 1
         section_counts[section] = section_counts.get(section, 0) + 1
         format_counts[enriched["format"]] = format_counts.get(enriched["format"], 0) + 1
+        channel_counts["substack"] = channel_counts.get("substack", 0) + 1
         if ndaa:
             ndaa_counts[ndaa] = ndaa_counts.get(ndaa, 0) + 1
         if enriched["ts"] >= cutoff_30d:
             recent_pillar_counts[pillar] = recent_pillar_counts.get(pillar, 0) + 1
             recent_format_counts[enriched["format"]] = recent_format_counts.get(enriched["format"], 0) + 1
+            recent_channel_counts["substack"] = recent_channel_counts.get("substack", 0) + 1
 
-    # Combine live Substack posts with vault Published/ archive as match candidates
+    # Merge published X Articles from 03_Outputs/X/Published/
+    x_pub_archive = _scan_x_published_archive(force=force_sync)
+    for xp in x_pub_archive:
+        x_url = xp.get("url") or ""
+        vp_key = xp.get("vaultPath") or ""
+        pub_key = x_url or vp_key
+        meta = pub_meta.get(pub_key) or (pub_meta.get(vp_key) if vp_key else None) or {}
+        title = xp.get("title") or "Untitled"
+        subtitle = xp.get("subtitle") or ""
+        blob = (title + " " + subtitle).lower()
+        tags = xp.get("tags") or []
+
+        pillar = meta.get("pillar") or xp.get("pillar") or infer_pillar(blob, tags, pillars=cfg.get("pillars"))
+        ndaa = meta.get("ndaa") or xp.get("ndaa") or infer_ndaa(blob, tags, lenses=_configured_lenses(cfg))
+        shares = synd_posts.get(pub_key) or (synd_posts.get(vp_key) if vp_key else None) or {}
+
+        enriched_x = {
+            "id": f"pubx_{hashlib.sha1((pub_key or title).encode('utf-8')).hexdigest()[:10]}",
+            "title": title,
+            "subtitle": subtitle,
+            "date": xp.get("date") or "",
+            "ts": xp.get("ts") or 0,
+            "channel": "x",
+            "format": "x-article",
+            "workflow": xp.get("workflow") or "write-first",
+            "pillar": pillar,
+            "section": "X Articles",
+            "ndaa": ndaa,
+            "url": x_url,
+            "pubKey": pub_key,
+            "vaultPath": vp_key,
+            "wordCount": xp.get("wordCount") or 0,
+            "shares": shares,
+            "taggedManually": bool(meta),
+        }
+        enriched_published.append(enriched_x)
+
+        pillar_counts[pillar] = pillar_counts.get(pillar, 0) + 1
+        format_counts["x-article"] = format_counts.get("x-article", 0) + 1
+        channel_counts["x"] = channel_counts.get("x", 0) + 1
+        if ndaa:
+            ndaa_counts[ndaa] = ndaa_counts.get(ndaa, 0) + 1
+        if enriched_x["ts"] >= cutoff_30d:
+            recent_pillar_counts[pillar] = recent_pillar_counts.get(pillar, 0) + 1
+            recent_format_counts["x-article"] = recent_format_counts.get("x-article", 0) + 1
+            recent_channel_counts["x"] = recent_channel_counts.get("x", 0) + 1
+
+    enriched_published.sort(key=lambda x: (x.get("ts", 0), x.get("date", "")), reverse=True)
+
+    # Combine live Substack posts with vault Published/ archive as match candidates (Substack ONLY)
     vault_pub_archive = _scan_vault_published_archive(force=force_sync)
-    live_canon_urls = {_canon_url(p.get("url") or "") for p in enriched_published if p.get("url")}
-    live_norm_titles = {normalize_title(p.get("title") or "") for p in enriched_published if p.get("title")}
-    match_candidates: list[dict[str, Any]] = list(enriched_published)
+    live_canon_urls = {_canon_url(p.get("url") or "") for p in substack_match_live if p.get("url")}
+    live_norm_titles = {normalize_title(p.get("title") or "") for p in substack_match_live if p.get("title")}
+    match_candidates: list[dict[str, Any]] = list(substack_match_live)
     for vp in vault_pub_archive:
         vp_cu = _canon_url(vp.get("url") or "")
         vp_nt = normalize_title(vp.get("title") or "")
@@ -1826,6 +2293,15 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
     # Reconcile pipeline items against live Substack posts & vault Published archive
     existing_titles = {normalize_title(p["title"]) for p in match_candidates if p.get("title")}
     existing_paths: set[str] = set()
+    for xp in x_pub_archive:
+        if xp.get("title"):
+            nt = normalize_title(xp["title"])
+            existing_titles.add(nt)
+            existing_titles.add(f"x:{nt}")
+        if xp.get("vaultPath"):
+            existing_paths.add(xp["vaultPath"])
+            existing_paths.add(f"x:{xp['vaultPath']}")
+
     response_items: list[dict[str, Any]] = []
     auto_reconciled: list[dict[str, Any]] = []
     files_to_sync: list[tuple[str, str, dict[str, Any]]] = []
@@ -1834,18 +2310,38 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
         cfg = _load_manager()
         reconcile_dirty = False
         for it in cfg.get("items", []):
-            existing_titles.add(normalize_title(it.get("title", "")))
+            it_loc = _normalize_location(it.get("location"), it.get("vaultPath") or "", stage=str(it.get("stage") or ""))
+            nt = normalize_title(it.get("title", ""))
+            if nt:
+                existing_titles.add(nt)
+                if it_loc == "x":
+                    existing_titles.add(f"x:{nt}")
             if it.get("docHeading"):
-                existing_titles.add(normalize_title(it["docHeading"]))
+                dh_n = normalize_title(it["docHeading"])
+                existing_titles.add(dh_n)
+                if it_loc == "x":
+                    existing_titles.add(f"x:{dh_n}")
             for pkey in ("vaultPath", "sourcePath"):
                 val = it.get(pkey)
                 if val:
+                    port_val = _to_portable_path(val)
                     existing_paths.add(val)
-                    existing_paths.add(_to_portable_path(val))
+                    existing_paths.add(port_val)
                     existing_paths.add(_resolve_portable_path(val))
+                    if it_loc == "x":
+                        existing_paths.add(f"x:{port_val}")
 
-            if it.get("stage") == "completed" or it.get("location") == "non-substack":
-                response_items.append(dict(it))
+            # Never auto-match Substack live posts against Completed, Permanent Notes, or X Articles
+            if it.get("stage") == "completed" or it_loc in ("non-substack", "x"):
+                item_copy = dict(it)
+                if it_loc == "x" and it.get("stage") == "published":
+                    item_copy["livePost"] = {
+                        "url": it.get("xUrl") or "",
+                        "date": it.get("publishedDate") or "",
+                        "title": it.get("title") or "",
+                        "source": "x-vault",
+                    }
+                response_items.append(item_copy)
                 continue
 
             matched = _match_live_published(it, match_candidates)
@@ -1972,13 +2468,22 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
         model=str(gem_cfg.get("model") or GEMINI_DEFAULT_MODEL),
     )
 
+    x_profile_url = str(cfg.get("xProfileUrl") or DEFAULT_CONFIG.get("xProfileUrl") or "").strip().rstrip("/")
+    x_active_count = sum(
+        1 for it in response_items
+        if _normalize_location(it.get("location"), it.get("vaultPath") or "") == "x"
+        and it.get("stage") not in TERMINAL_STAGES
+    )
+
     return {
         "t": int(now),
         "publicationUrl": pub_url,
+        "xProfileUrl": x_profile_url,
         "vaultPath": VAULT,
         "stages": STAGES,
         "locations": LOCATIONS,
         "formats": FORMATS,
+        "workflows": WORKFLOWS,
         "completedDestinations": COMPLETED_DESTINATIONS,
         "lensLabel": str(cfg.get("lensLabel") or "Editorial Lens").strip() or "Editorial Lens",
         "ndaaStages": _configured_lenses(cfg),
@@ -1993,18 +2498,25 @@ def _build_full_state(force_sync: bool = False) -> dict[str, Any]:
             "cookieStatus": live.get("cookieStatus", "unconfigured"),
             "draftsStatus": live.get("draftsStatus", "unconfigured"),
             "liveDrafts": live.get("drafts", []),
-            "totalPublished": live.get("totalPublished", len(enriched_published)),
+            "totalPublished": live.get("totalPublished", len(substack_match_live)),
             "daysSinceLast": days_since_last,
             "lastSync": live.get("t", 0),
+        },
+        "x": {
+            "totalPublished": len(x_pub_archive),
+            "activeDrafts": x_active_count,
+            "profileUrl": x_profile_url,
         },
         "published": enriched_published,
         "analytics": {
             "pillars": pillar_counts,
             "sections": section_counts,
             "formats": format_counts,
+            "channels": channel_counts,
             "ndaa": ndaa_counts,
             "recent30dPillars": recent_pillar_counts,
             "recent30dFormats": recent_format_counts,
+            "recent30dChannels": recent_channel_counts,
         },
         "brain": brain,
     }
@@ -2149,6 +2661,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                     fmt_val = "note"
                     if stage_val == "published":
                         stage_val = "completed"
+                elif loc_val == "x":
+                    fmt_val = "x-article"
+                wf_raw = str(body.get("workflow") or "").strip().lower()
+                wf_val = wf_raw if wf_raw in WORKFLOWS else "write-first"
                 comp_date = str(body.get("completedDate") or "").strip()[:10]
                 if stage_val == "completed" and not comp_date:
                     comp_date = datetime.date.today().isoformat()
@@ -2158,14 +2674,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "subtitle": str(body.get("subtitle") or "").strip()[:240],
                     "stage": stage_val,
                     "location": loc_val,
+                    "workflow": wf_val,
                     "format": fmt_val,
                     "pillar": str(body.get("pillar") or "").strip() or _default_pillar_name(cfg),
-                    "section": str(body.get("section") or "").strip() or _default_section_name(cfg, fmt_val),
+                    "section": "X Articles" if loc_val == "x" else (str(body.get("section") or "").strip() or _default_section_name(cfg, fmt_val)),
                     "ndaa": str(body.get("ndaa") or ""),
                     "targetDate": str(body.get("targetDate") or "").strip(),
                     "completedDate": comp_date,
                     "completedDestination": str(body.get("completedDestination") or "").strip()[:120],
-                    "substackUrl": str(body.get("substackUrl") or "").strip(),
+                    "substackUrl": "" if loc_val == "x" else str(body.get("substackUrl") or "").strip(),
+                    "xUrl": str(body.get("xUrl") or (body.get("substackUrl") if loc_val == "x" else "") or "").strip(),
                     "vaultPath": _to_portable_path(str(body.get("vaultPath") or "").strip()),
                     "sourcePath": _to_portable_path(str(body.get("sourcePath") or "").strip()),
                     "notes": str(body.get("notes") or "").strip(),
@@ -2211,16 +2729,22 @@ class StudioHandler(BaseHTTPRequestHandler):
                 req_location = _normalize_location(body.get("location"), found.get("vaultPath") or "", stage=req_stage) if "location" in body else prev_location
                 vp_rel_cur = _to_portable_path(found.get("vaultPath") or "")
 
-                if req_location == "non-substack" and (prev_stage == "published" or vp_rel_cur.startswith("03_Outputs/Substack/Published/")):
-                    self._send_json({"error": "Published Substack posts cannot be moved to Non-Substack"}, 400)
+                is_in_published_archive = (
+                    vp_rel_cur.startswith("03_Outputs/Substack/Published/")
+                    or vp_rel_cur.startswith("03_Outputs/X/Published/")
+                )
+                if req_location != prev_location and (prev_stage == "published" or is_in_published_archive):
+                    self._send_json({"error": "Published posts cannot be relocated to another channel"}, 400)
                     return
                 if req_location == "non-substack" and req_stage == "published":
-                    self._send_json({"error": "Non-Substack items use Completed instead of Published"}, 400)
+                    self._send_json({"error": "Permanent Notes use Completed instead of Published"}, 400)
                     return
 
-                for key in ("title", "subtitle", "stage", "location", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "notes", "checklist", "spinoffs"):
+                for key in ("title", "subtitle", "stage", "location", "workflow", "format", "pillar", "section", "ndaa", "targetDate", "publishedDate", "completedDate", "completedDestination", "substackUrl", "xUrl", "notes", "checklist", "spinoffs"):
                     if key in body:
                         if key == "stage" and body[key] not in STAGES:
+                            continue
+                        if key == "workflow" and str(body[key] or "").strip().lower() not in WORKFLOWS:
                             continue
                         if key == "location":
                             found[key] = req_location
@@ -2228,6 +2752,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                             found[key] = str(body[key] or "").strip()[:120]
                         elif key == "completedDate":
                             found[key] = str(body[key] or "").strip()[:10]
+                        elif key == "xUrl":
+                            found[key] = str(body[key] or "").strip()
                         else:
                             found[key] = body[key]
                 found["location"] = req_location
@@ -2235,6 +2761,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                 new_location = req_location
                 if new_location == "non-substack" and prev_location != "non-substack":
                     found["format"] = "note"
+                elif new_location == "x":
+                    found["format"] = "x-article"
+                    found["section"] = "X Articles"
+                elif new_location == "substack" and found.get("format") == "x-article":
+                    found["format"] = "article"
+                    if found.get("section") == "X Articles":
+                        found["section"] = _default_section_name(cfg, "article")
+
                 if prev_stage == "published" and new_stage != "published":
                     found["ignoreAutoPublish"] = True
                 elif new_stage == "published":
@@ -2245,7 +2779,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     found["ignoreAutoPublish"] = True
                     if new_stage == "completed" and not str(found.get("completedDate") or "").strip():
                         found["completedDate"] = datetime.date.today().isoformat()
-                elif prev_location == "non-substack" and new_location == "substack":
+                elif prev_location == "non-substack" and new_location in ("substack", "x"):
                     found.pop("ignoreAutoPublish", None)
 
                 relocated = False
@@ -2260,15 +2794,112 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if found.get("vaultPath"):
                     _update_vault_frontmatter(found["vaultPath"], found)
                 if found.get("sourcePath"):
+                    upstream_ch = "x" if new_location == "x" else ("x" if prev_location == "x" and new_location == "non-substack" else "substack")
                     upstream_stage = "permanent" if new_location == "non-substack" else str(found.get("stage") or "")
+                    upstream_url = "" if new_location == "non-substack" else str(found.get("xUrl") if upstream_ch == "x" else found.get("substackUrl") or "")
                     _sync_upstream_source(
                         found["sourcePath"],
                         upstream_stage,
-                        "" if new_location == "non-substack" else str(found.get("substackUrl") or ""),
+                        upstream_url,
                         "" if new_location == "non-substack" else str(found.get("publishedDate") or ""),
+                        channel=upstream_ch,
                     )
                 _save_manager(cfg)
             self._send_json({"ok": True, "item": found, "relocated": relocated})
+            return
+
+        if path == "/api/items/publish-x":
+            item_id = str(body.get("id") or "")
+            x_url = str(body.get("xUrl") or "").strip()
+            pub_date = str(body.get("publishedDate") or "").strip()[:10]
+            with _STATE_LOCK:
+                cfg = _load_manager()
+                found = next((x for x in cfg["items"] if x.get("id") == item_id), None)
+                if not found:
+                    self._send_json({"error": "Item not found"}, 404)
+                    return
+                if _normalize_location(found.get("location"), found.get("vaultPath") or "") != "x":
+                    self._send_json({"error": "Item is not an X Article"}, 400)
+                    return
+                moved, dest_rel = _publish_x_item(found, x_url=x_url, published_date=pub_date)
+                _save_manager(cfg)
+            self._send_json({"ok": True, "moved": moved, "publishedPath": dest_rel, "item": found})
+            return
+
+        if path == "/api/items/adapt-x":
+            src_id = str(body.get("id") or "").strip()
+            with _STATE_LOCK:
+                cfg = _load_manager()
+                src_item = next((x for x in cfg["items"] if x.get("id") == src_id), None) if src_id else None
+                title = str(body.get("title") or (src_item.get("title") if src_item else "") or "").strip()
+                if not title:
+                    self._send_json({"error": "Title or source item is required"}, 400)
+                    return
+                subtitle = str(body.get("subtitle") or (src_item.get("subtitle") if src_item else "") or "").strip()
+                pillar = str(body.get("pillar") or (src_item.get("pillar") if src_item else "") or _default_pillar_name(cfg)).strip()
+                ndaa = str(body.get("ndaa") or (src_item.get("ndaa") if src_item else "") or "").strip()
+                src_path = _to_portable_path(str(body.get("vaultPath") or (src_item.get("vaultPath") if src_item else "") or ""))
+
+                # If adapting from a published Substack post without vaultPath, try to match local 03_Outputs/Substack/Published/
+                if not src_path:
+                    pub_url = str(body.get("url") or (src_item.get("substackUrl") if src_item else "") or "").strip()
+                    norm_t = normalize_title(title)
+                    canon_u = _canon_url(pub_url)
+                    for vp in _scan_vault_published_archive(force=False):
+                        if (canon_u and _canon_url(vp.get("url") or "") == canon_u) or (norm_t and normalize_title(vp.get("title") or "") == norm_t):
+                            src_path = _to_portable_path(vp.get("vaultPublishedPath") or "")
+                            break
+
+                notes_bits = []
+                pub_url = str(body.get("url") or (src_item.get("substackUrl") if src_item else "") or "").strip()
+                if pub_url:
+                    notes_bits.append(f"Adapted from Substack: {pub_url}")
+                if src_item and src_item.get("notes"):
+                    notes_bits.append(str(src_item["notes"]))
+
+                new_item: dict[str, Any] = {
+                    "id": f"item_{int(time.time() * 1000)}",
+                    "title": title[:160],
+                    "subtitle": subtitle[:240],
+                    "stage": "outline",
+                    "location": "x",
+                    "workflow": "cross-post",
+                    "format": "x-article",
+                    "pillar": pillar,
+                    "section": "X Articles",
+                    "ndaa": ndaa,
+                    "targetDate": "",
+                    "publishedDate": "",
+                    "completedDate": "",
+                    "completedDestination": "",
+                    "substackUrl": "",
+                    "xUrl": "",
+                    "vaultPath": "",
+                    "sourcePath": src_path,
+                    "notes": "\n\n".join(notes_bits).strip(),
+                    "wordCount": 0,
+                    "checklist": {},
+                    "spinoffs": {},
+                    "createdAt": datetime.date.today().isoformat(),
+                    "updatedAt": int(time.time()),
+                }
+                new_item["vaultPath"] = _create_vault_draft(new_item, cfg=cfg)
+                new_item["queueGroup"] = _queue_group_for_rel(new_item["vaultPath"])
+                abs_new = _resolve_portable_path(new_item["vaultPath"])
+                if os.path.isfile(abs_new):
+                    try:
+                        with open(abs_new, encoding="utf-8", errors="ignore") as nf:
+                            _, nb = parse_frontmatter(nf.read())
+                        new_item["wordCount"] = len(nb.split())
+                    except OSError:
+                        pass
+                cfg["items"].insert(0, new_item)
+                if src_item is not None:
+                    src_item.setdefault("spinoffs", {})["xArticle"] = True
+                    src_item["updatedAt"] = int(time.time())
+                _save_manager(cfg)
+            _BRAIN_CACHE["t"] = 0.0
+            self._send_json({"ok": True, "item": new_item}, 201)
             return
 
         if path == "/api/items/reconcile":
@@ -2376,7 +3007,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return
                 snap = dict(found)
                 vp_rel = _to_portable_path(snap.get("vaultPath") or "")
-                if vp_rel.startswith("03_Outputs/Substack/Published/") or snap.get("stage") == "published":
+                if (
+                    vp_rel.startswith("03_Outputs/Substack/Published/")
+                    or vp_rel.startswith("03_Outputs/X/Published/")
+                    or snap.get("stage") == "published"
+                ):
                     self._send_json({"error": "Published posts cannot be moved to Permanent Notes"}, 400)
                     return
                 moved, permanent_path = _move_item_to_permanent_notes(snap, reason=reason)
@@ -2418,35 +3053,36 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/published/tag":
-            url = str(body.get("url") or "").strip()
-            if not url:
-                self._send_json({"error": "URL required"}, 400)
+            key = str(body.get("key") or body.get("url") or "").strip()
+            if not key:
+                self._send_json({"error": "URL or archive key required"}, 400)
                 return
             with _STATE_LOCK:
                 cfg = _load_manager()
-                meta = cfg.setdefault("publishedMeta", {}).setdefault(url, {})
-                for key in ("pillar", "section", "ndaa", "format"):
-                    if key in body:
-                        meta[key] = str(body[key] or "")
+                meta = cfg.setdefault("publishedMeta", {}).setdefault(key, {})
+                for field in ("pillar", "section", "ndaa", "format"):
+                    if field in body:
+                        meta[field] = str(body[field] or "")
                 _save_manager(cfg)
             self._send_json({"ok": True})
             return
 
         if path == "/api/published/share":
-            url = str(body.get("url") or "").strip()
+            key = str(body.get("key") or body.get("url") or "").strip()
             platform = str(body.get("platform") or "").strip()
             undo = bool(body.get("undo", False))
-            if not url.startswith("https://") or platform not in ("linkedin", "x"):
+            valid_key = key.startswith("https://") or key.startswith("03_Outputs/X/Published/")
+            if not valid_key or platform not in ("linkedin", "x"):
                 self._send_json({"error": "Invalid share request"}, 400)
                 return
             with _STATE_LOCK:
                 synd = _load_syndication()
                 posts = synd.setdefault("posts", {})
-                entry = posts.setdefault(url, {})
+                entry = posts.setdefault(key, {})
                 if undo:
                     entry.pop(platform, None)
                     if not entry:
-                        posts.pop(url, None)
+                        posts.pop(key, None)
                 else:
                     entry[platform] = datetime.date.today().isoformat()
                 _save_syndication(synd)
@@ -2523,6 +3159,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "pillars": full_state.get("pillars") or [],
                         "sections": full_state.get("sections") or [],
                         "formats": full_state.get("formats") or FORMATS,
+                        "locations": full_state.get("locations") or LOCATIONS,
+                        "workflows": full_state.get("workflows") or WORKFLOWS,
                         "ndaaStages": full_state.get("ndaaStages") or NDAA_STAGES,
                         "stages": full_state.get("stages") or STAGES,
                     },

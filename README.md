@@ -1,8 +1,8 @@
 # bnleez Press™
 
-A lightweight, local-first publication manager, editorial calendar, and Markdown vault bridge for Substack (zero external Python dependencies).
+A lightweight, local-first publication manager, editorial calendar, and Markdown vault bridge for Substack and X Articles (zero external Python dependencies).
 
-> **Affiliation & Trademark Notice:** **bnleez Press™** is an **independent, unofficial open-source project** by Benjamin L. Stewart. It is **not** affiliated with, endorsed by, or sponsored by Substack Inc. "Substack" is a trademark of Substack Inc. See **[TRADEMARK.md](TRADEMARK.md)** for brand usage guidelines.
+> **Affiliation & Trademark Notice:** **bnleez Press™** is an **independent, unofficial open-source project** by Benjamin L. Stewart. It is **not** affiliated with, endorsed by, or sponsored by Substack Inc. or X Corp. "Substack" is a trademark of Substack Inc.; "X" is a trademark of X Corp. See **[TRADEMARK.md](TRADEMARK.md)** for brand usage guidelines.
 
 ![bnleez Press — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/bnleez-press.png)
 
@@ -10,10 +10,10 @@ A lightweight, local-first publication manager, editorial calendar, and Markdown
 
 ## Features
 
-- **Weekly Cadence Calendar, 3-State Queue, and 6-Stage Kanban:** Manage articles, Substack Notes, podcasts, videos, and live broadcasts from Idea → Outline → Drafting → Ready → Scheduled → Published.
-- **Anchor Pack Spin-Off Tracking:** Track companion Notes, Podcast episodes, Videos, and social syndication directly on each card.
-- **Markdown Vault Integration:** Discovers drafts in `03_Outputs/Substack/` (including staged `Queue/` folders), copy-compiles ideas from `02_Creation/`, back-syncs YAML frontmatter, and provides Zero-Deletion **Archive / Retire** support.
-- **Read-Only Live Substack Sync & 1-Click Rich-HTML Composer Handoff:** Cursor-paginates your publication's public `/api/v1/posts` and `/api/v1/notes` endpoints, auto-detects newly published drafts (by URL, title, first Markdown heading, subtitle, or slug), records live publish dates, and provides a single primary **Copy Rich Article & Open Substack ↗** button (strips YAML frontmatter, cleans Obsidian wikilinks/callouts, copies formatted `text/html` + `text/plain` to your clipboard so one `Ctrl+V` pastes clean headings, links, lists, and blockquotes into Substack's native composer—staying strictly read-only toward Substack).
+- **Weekly Cadence Calendar, 3-State Queue, and 6-Stage Kanban:** Manage Substack articles, X Articles, Substack Notes, podcasts, videos, live broadcasts, and Permanent Notes from Idea → Outline → Drafting → Ready → Scheduled → Published / Completed.
+- **Anchor Pack Spin-Off & Cross-Post Tracking:** Track companion Notes, X Articles, Podcast episodes, Videos, and social syndication directly on each card, with 1-click **Adapt to X Article** copy-compilation from Substack essays into `03_Outputs/X/Queue/`.
+- **Markdown Vault Integration:** Discovers drafts in `03_Outputs/Substack/` and `03_Outputs/X/` (including staged `Queue/` folders), merges `03_Outputs/X/Published/` into Published & Analytics, copy-compiles ideas from `02_Creation/` (honoring `destinations: [substack, x]` and `x_status`), back-syncs YAML frontmatter (`substack_*` and `x_*`), and provides Zero-Deletion **Archive / Retire** support.
+- **Read-Only Live Substack Sync & 1-Click Rich-HTML Composer Handoff:** Cursor-paginates your Substack publication's public `/api/v1/posts` and `/api/v1/notes` endpoints, auto-detects newly published Substack drafts, and provides 1-click **Copy Rich Article & Open Substack ↗** and **Copy Rich X Article & Open X ↗** handoffs (strips YAML frontmatter and HTML comments, cleans Obsidian wikilinks/callouts, splits out `## Companion X Promo Post` into its own 1-click X post handoff, and converts Markdown tables to clean bullet lists for X Articles—staying strictly read-only with zero scraping or X cookies).
 - **Gemini Pro Search & Filter Tailoring:** Translate natural-language prompts into structured dropdown filters, advanced filter chips, semantic rankings, and reusable presets—via Google AI Studio API key (`~/.config/bnleez-press/gemini-key`, `0600`), Antigravity CLI (`agy`), or Gemini CLI (`gemini`).
 
 ## Quick Start
@@ -39,6 +39,7 @@ Open `http://127.0.0.1:47821` in your browser.
 | `BNLEEZ_PRESS_VAULT` | `~/Write` (auto-detected) | Path to your Markdown vault |
 | `BNLEEZ_PRESS_DRIVE` | *(empty)* | Optional external directory root for portable `drive:` paths |
 | `BNLEEZ_PRESS_PUBLICATION_URL` | `publication-manager.json` | Your Substack publication base URL |
+| `BNLEEZ_PRESS_X_URL` | *(empty)* | Optional X profile URL (e.g. `https://x.com/yourhandle`) for the Publish quick menu |
 | `BNLEEZ_PRESS_EXTRA_DIRS` | *(empty)* | Optional colon-separated extra folders to scan for ideas |
 | `BNLEEZ_PRESS_TOPICS` | *(empty)* | Optional JSON file of curated seed topics |
 | `BNLEEZ_PRESS_COOKIE` | `~/.config/bnleez-press/substack-cookie` | Optional `0600` file holding `connect.sid` to mirror live Substack drafts |

@@ -1,8 +1,8 @@
 # bnleez Press™ — User Manual
 
-> A local-first publication manager, editorial calendar, Markdown vault bridge, and Gemini Pro filter engine for Substack — built with Python's standard library and vanilla HTML/CSS/JS (zero external dependencies).
+> A local-first publication manager, editorial calendar, Markdown vault bridge, and Gemini Pro filter engine for Substack and X Articles — built with Python's standard library and vanilla HTML/CSS/JS (zero external dependencies).
 >
-> **Affiliation & Trademark Notice:** **bnleez Press™** is an **independent, unofficial open-source project** by Benjamin L. Stewart and is **not** affiliated with, endorsed by, or sponsored by Substack Inc. "Substack" is a trademark of Substack Inc. See [TRADEMARK.md](TRADEMARK.md) for brand guidelines.
+> **Affiliation & Trademark Notice:** **bnleez Press™** is an **independent, unofficial open-source project** by Benjamin L. Stewart and is **not** affiliated with, endorsed by, or sponsored by Substack Inc. or X Corp. "Substack" is a trademark of Substack Inc.; "X" is a trademark of X Corp. See [TRADEMARK.md](TRADEMARK.md) for brand guidelines.
 
 ![bnleez Press — Weekly Cadence Calendar, Active Queue, and Gemini Pro Filter Bar](docs/bnleez-press.png)
 
@@ -117,8 +117,10 @@ Substack Website (Live Post)           ──▶ Automatically detected on next 
 | :--- | :--- |
 | `99_System/Publishing/publication-manager.json` | Canonical tracker state (items, pillars, sections, published tags, Gemini preferences, custom filter presets). Written atomically. |
 | `99_System/Publishing/syndication.json` | LinkedIn and X share dates for published posts. |
-| `04_Archive/Retired_Substack_Drafts/` | Destination for drafts retired via **Archive / Retire**. Never scanned back into active drafts. |
-| `05_Knowledge_Base/Permanent Notes/` | Standard home for `Non-Substack` notes. Switching an item's **Location** to `Non-Substack` moves its `.md` file here automatically while keeping its Stage tracked in Studio. Excluded from Open Brain Ideas by default (opt-in only via `publish: true` or `substack_status: idea/outline/draft/ready`). |
+| `04_Archive/Retired_Substack_Drafts/` | Destination for Substack drafts retired via **Archive / Retire**. Never scanned back into active drafts. |
+| `03_Outputs/X/` (`Queue/`, root, `Published/`) | Dedicated X Articles workspace mirroring Substack (`Queue/` for staged outlines/cross-posts, root for Active Desk, `Published/` for canonical published X Articles with `x_url`). |
+| `04_Archive/Retired_X_Drafts/` | Destination for X Article drafts retired via **Archive / Retire**. |
+| `05_Knowledge_Base/Permanent Notes/` | Standard home for `Permanent Notes` (`location: non-substack`). Switching an item's **Location** to `Permanent Notes` moves its `.md` file here automatically while keeping its Stage tracked in Studio. Excluded from Open Brain Ideas by default (opt-in only via `publish: true`, `substack_status`, or `x_status`). |
 | `00_Context/change-log.md` | Append-only audit log updated automatically whenever a draft is archived/retired or moved to Permanent Notes. |
 
 > **Important:** The "Active Desk" is the **top level** of `03_Outputs/Substack/` (files sitting directly inside `03_Outputs/Substack/`, outside `Queue/`, `Published/`, `About/`, and `Archive/`).
@@ -368,6 +370,7 @@ If a draft links to an upstream source note via `source_notes: ["[[Note Name]]"]
 | `BNLEEZ_PRESS_VAULT` | Auto-discovered (`~/Write`, `~/Drive/W/Write`, or mounted `Google Drive/W/Write`) | Path to your Markdown vault root. |
 | `BNLEEZ_PRESS_DRIVE` | Parent drive directory | Optional external root for resolving `drive:` portable paths. |
 | `BNLEEZ_PRESS_PUBLICATION_URL` | `publication-manager.json` (`https://example.substack.com`) | Your Substack base URL. |
+| `BNLEEZ_PRESS_X_URL` | *(empty)* | Optional X profile URL (e.g. `https://x.com/yourhandle`) surfaced in the Publish quick menu. |
 | `BNLEEZ_PRESS_EXTRA_DIRS` | *(empty)* | Optional colon-separated extra directories to scan for ideas. |
 | `BNLEEZ_PRESS_TOPICS` | *(empty)* | Optional path to a JSON file of curated seed topics. |
 | `BNLEEZ_PRESS_COOKIE` | `~/.config/bnleez-press/substack-cookie` | Optional `0600` file holding Substack `connect.sid`. |
@@ -409,8 +412,10 @@ All endpoints are served exclusively on `http://127.0.0.1:47821` with `Cache-Con
 | `POST` | `/api/items` | Creates a pipeline item (and optionally compiles a `.md` draft). |
 | `POST` | `/api/items/update` | Updates card fields, spin-offs, checklist, dates, and syncs YAML frontmatter + upstream source note. |
 | `POST` | `/api/items/reconcile` | Marks one or more fuzzy-matched drafts as `published` with their live Substack URL and publish date. |
-| `POST` | `/api/items/promote-active` | Moves a queued draft from `03_Outputs/Substack/Queue/` up to `03_Outputs/Substack/` (Active Desk). |
-| `POST` | `/api/items/archive` | Zero-Deletion retirement: sets `status: archived`, moves to `04_Archive/Retired_Substack_Drafts/`, logs in `00_Context/change-log.md`, removes card. |
+| `POST` | `/api/items/promote-active` | Moves a queued draft from `03_Outputs/Substack/Queue/` or `03_Outputs/X/Queue/` up to its Active Desk. |
+| `POST` | `/api/items/publish-x` | Marks an X Article `published`, records `x_url` and `published_date`, moves the file into `03_Outputs/X/Published/`, logs in `00_Context/change-log.md`, and back-syncs upstream `source_notes`. |
+| `POST` | `/api/items/adapt-x` | Copy-compiles a Substack draft or published post into `03_Outputs/X/Queue/` as a `workflow: cross-post` X Article with a `## Companion X Promo Post (Optional)` block. |
+| `POST` | `/api/items/archive` | Zero-Deletion retirement: sets `status: archived`, moves to `04_Archive/Retired_Substack_Drafts/` or `Retired_X_Drafts/`, logs in `00_Context/change-log.md`, removes card. |
 | `POST` | `/api/items/move-permanent` | Moves a non-Substack keeper to `05_Knowledge_Base/Permanent Notes/`, sets `type: permanent` + `substack_status: not-for-substack`, logs in `00_Context/change-log.md`, back-syncs source note, removes card. |
 | `POST` | `/api/items/remove` | Removes a card-only item from `publication-manager.json` without touching vault files. |
 | `POST` | `/api/brain/dismiss` | Hides an Open Brain suggestion ID. |

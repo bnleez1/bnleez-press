@@ -498,7 +498,9 @@ def tailor_filters(
 
     pillars = [str(p.get("name") or "") for p in (taxonomy.get("pillars") or []) if p.get("name")]
     sections = [str(s.get("name") or "") for s in (taxonomy.get("sections") or []) if s.get("name")]
-    formats = [str(f) for f in (taxonomy.get("formats") or ["article", "note", "podcast", "video", "live"])]
+    formats = [str(f) for f in (taxonomy.get("formats") or ["article", "x-article", "note", "podcast", "video", "live"])]
+    locations = [str(loc) for loc in (taxonomy.get("locations") or ["substack", "x", "non-substack"])]
+    workflows = [str(w) for w in (taxonomy.get("workflows") or ["write-first", "substack-first", "cross-post"])]
     ndaa_stages = [str(n) for n in (taxonomy.get("ndaaStages") or ["Notice", "Decide", "Assess", "Adapt"])]
     stages = [str(st) for st in (taxonomy.get("stages") or ["idea", "outline", "drafting", "ready", "scheduled", "published", "completed"])]
     sources = sorted({str(it.get("sourceBucket") or "") for it in items if it.get("sourceBucket")})
@@ -518,6 +520,8 @@ def tailor_filters(
                 "title": str(it.get("title") or "")[:120],
                 "subtitle": str(it.get("subtitle") or "")[:120],
                 "stage": it.get("stage") or "",
+                "location": it.get("location") or "substack",
+                "workflow": it.get("workflow") or "",
                 "format": it.get("format") or "",
                 "pillar": it.get("pillar") or "",
                 "section": it.get("section") or "",
@@ -537,6 +541,8 @@ def tailor_filters(
                 "title": str(it.get("title") or "")[:120],
                 "sourceBucket": it.get("sourceBucket") or "",
                 "format": it.get("suggestedFormat") or "",
+                "location": it.get("suggestedLocation") or "substack",
+                "destinations": it.get("destinations") or [],
                 "pillar": it.get("suggestedPillar") or "",
                 "section": it.get("suggestedSection") or "",
                 "ndaa": it.get("suggestedNdaa") or "",
@@ -551,6 +557,7 @@ def tailor_filters(
                 "title": str(it.get("title") or "")[:120],
                 "subtitle": str(it.get("subtitle") or "")[:120],
                 "date": it.get("date") or "",
+                "channel": it.get("channel") or "substack",
                 "format": it.get("format") or "",
                 "pillar": it.get("pillar") or "",
                 "section": it.get("section") or "",
@@ -561,7 +568,7 @@ def tailor_filters(
 
     system_prompt = (
         "You are the Gemini Pro editorial filter engine inside bnleez Press, a local "
-        "Substack publication and Markdown knowledge-base manager.\n"
+        "Substack, X Articles, and Markdown knowledge-base publication manager.\n"
         "Your job is to convert the user's natural-language request into:\n"
         "1. Exact structured filters using ONLY the allowed values provided.\n"
         "2. Optional semantic item selection (matchedIds ordered best-first) + crisp 4-10 word per-item reasons "
@@ -575,6 +582,9 @@ def tailor_filters(
         '    "pillar": "",\n'
         '    "section": "",\n'
         '    "format": "",\n'
+        '    "location": "",\n'
+        '    "channel": "",\n'
+        '    "workflow": "",\n'
         '    "ndaa": "",\n'
         '    "stage": "",\n'
         '    "source": "",\n'
@@ -592,12 +602,15 @@ def tailor_filters(
         "}\n\n"
         "Rules:\n"
         "- Leave any unused filter as \"\" or null. Never invent values outside the allowed lists.\n"
+        "- `location` (pipeline and brain scopes) must be \"\", \"substack\", \"x\" (X Articles), or \"non-substack\" (Permanent Notes; pipeline only).\n"
+        "- `channel` (published scope only) must be \"\", \"substack\", or \"x\".\n"
+        "- `workflow` (pipeline scope only) must be \"\", \"write-first\", \"substack-first\", or \"cross-post\".\n"
         "- `scheduled` must be \"\", \"scheduled\" (has targetDate or stage=scheduled), or \"unscheduled\" (no targetDate and stage!=scheduled).\n"
         "- `published` must be \"\", \"published\", or \"unpublished\".\n"
-        "- `stage: \"completed\"` represents Markdown files marked done/completed off-Substack (not published to Substack), often with a `completedDestination` such as Shared Directly, Classroom, Website, or Internal Reference.\n"
+        "- `stage: \"completed\"` represents Markdown files marked done/completed off-platform (not published to Substack or X), often with a `completedDestination` such as Shared Directly, Classroom, Website, or Internal Reference.\n"
         "- `unsharedOn` (published scope only) must be \"\", \"linkedin\", \"x\", or \"any\" (missing either LinkedIn or X).\n"
         "- Set `search` to \"\" when `useSemanticIds` is true so substring search doesn't accidentally hide semantic matches.\n"
-        "- If the query is purely structural (e.g. 'all podcasts in Core Essays'), set `useSemanticIds` to false and `matchedIds` to [].\n"
+        "- If the query is purely structural (e.g. 'all X articles in Field Notes' or 'all podcasts in Core Essays'), set `useSemanticIds` to false and `matchedIds` to [].\n"
         "- If the query asks for a topic, audience, angle, or recommendation (e.g. 'best workflow guides for independent writers' or 'quick notes about creative judgment'), set `useSemanticIds` to true, include every relevant item ID from the catalog in `matchedIds` (ranked best-first), and give each one a brief `reasons` entry."
     )
 
@@ -609,6 +622,9 @@ def tailor_filters(
                 "pillars": pillars,
                 "sections": sections,
                 "formats": formats,
+                "locations": locations if clean_scope == "pipeline" else (["substack", "x"] if clean_scope == "brain" else []),
+                "channels": ["substack", "x"] if clean_scope == "published" else [],
+                "workflows": workflows if clean_scope == "pipeline" else [],
                 "ndaaStages": ndaa_stages,
                 "stages": stages if clean_scope == "pipeline" else [],
                 "sources": sources if clean_scope == "brain" else [],
@@ -679,6 +695,9 @@ def tailor_filters(
         "pillar": pick(raw_f.get("pillar"), pillars),
         "section": pick(raw_f.get("section"), sections),
         "format": pick(raw_f.get("format"), formats),
+        "location": pick(raw_f.get("location"), locations if clean_scope == "pipeline" else ["substack", "x"]) if clean_scope in ("pipeline", "brain") else "",
+        "channel": pick(raw_f.get("channel"), ["substack", "x"]) if clean_scope == "published" else "",
+        "workflow": pick(raw_f.get("workflow"), workflows) if clean_scope == "pipeline" else "",
         "ndaa": pick(raw_f.get("ndaa"), ndaa_stages),
         "stage": pick(raw_f.get("stage"), stages) if clean_scope == "pipeline" else "",
         "source": pick(raw_f.get("source"), sources) if clean_scope == "brain" else "",

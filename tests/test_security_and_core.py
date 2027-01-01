@@ -166,9 +166,16 @@ class TestHttpServerSecurity(unittest.TestCase):
             mock.patch.object(server, "SUBSTACK_QUEUE_DIR", os.path.join(self.vault, "03_Outputs", "Substack", "Queue")),
             mock.patch.object(server, "SUBSTACK_PUBLISHED_DIR", os.path.join(self.vault, "03_Outputs", "Substack", "Published")),
             mock.patch.object(server, "SUBSTACK_RETIRED_DIR", os.path.join(self.vault, "04_Archive", "Retired_Substack_Drafts")),
+            mock.patch.object(server, "X_DRAFTS_DIR", os.path.join(self.vault, "03_Outputs", "X")),
+            mock.patch.object(server, "X_QUEUE_DIR", os.path.join(self.vault, "03_Outputs", "X", "Queue")),
+            mock.patch.object(server, "X_PUBLISHED_DIR", os.path.join(self.vault, "03_Outputs", "X", "Published")),
+            mock.patch.object(server, "X_RETIRED_DIR", os.path.join(self.vault, "04_Archive", "Retired_X_Drafts")),
             mock.patch.object(server, "PERMANENT_NOTES_DIR", os.path.join(self.vault, "05_Knowledge_Base", "Permanent Notes")),
             mock.patch.object(server, "CHANGE_LOG_FILE", os.path.join(self.vault, "00_Context", "change-log.md")),
         ]
+        server._BRAIN_CACHE["t"] = 0.0
+        server._PUB_ARCHIVE_CACHE["t"] = 0.0
+        server._X_PUB_ARCHIVE_CACHE["t"] = 0.0
         for p in self.patches:
             p.start()
 
@@ -732,7 +739,7 @@ class TestHttpServerSecurity(unittest.TestCase):
             st, _, raw = self._req("GET", "/api/state?force=1")
             self.assertEqual(st, 200)
             payload = json.loads(raw)
-        self.assertEqual(payload["locations"], ["substack", "non-substack"])
+        self.assertEqual(payload["locations"], ["substack", "x", "non-substack"])
         pb = next(i for i in payload["items"] if i["title"] == "Course Design Playbook")
         self.assertEqual(pb["location"], "substack")
 
@@ -822,6 +829,250 @@ class TestHttpServerSecurity(unittest.TestCase):
         self.assertEqual(bfm.get("target"), "substack")
         self.assertEqual(bfm.get("location"), "substack")
         self.assertEqual(bfm.get("status"), "draft")
+
+    def test_x_articles_full_lifecycle_and_reconcile_isolation(self) -> None:
+        pages_dir = os.path.join(self.vault, "02_Creation", "Concepts_&_Themes", "Pages")
+        ctx_dir = os.path.join(self.vault, "00_Context")
+        os.makedirs(pages_dir, exist_ok=True)
+        os.makedirs(ctx_dir, exist_ok=True)
+        change_log = os.path.join(ctx_dir, "change-log.md")
+        with open(change_log, "w", encoding="utf-8") as f:
+            f.write("# Change Log\n")
+
+        src_page = os.path.join(pages_dir, "AI Writing Judgment.md")
+        with open(src_page, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                'title: "AI Writing Judgment"\n'
+                "type: concept\n"
+                "status: active\n"
+                "destinations:\n"
+                "  - x\n"
+                "x_status: idea\n"
+                "---\n\n"
+                + ("Teaching writers how to keep their voice alongside AI tools. " * 25)
+                + "\n"
+            )
+
+        # Dual-channel concept already published on Substack, still open for X adaptation
+        dual_page = os.path.join(pages_dir, "Rubric Design Signal.md")
+        with open(dual_page, "w", encoding="utf-8") as f:
+            f.write(
+                "---\n"
+                'title: "Rubric Design Signal"\n'
+                "type: concept\n"
+                "status: active\n"
+                "destinations:\n"
+                "  - substack\n"
+                "  - x\n"
+                "substack_status: published\n"
+                "x_status: idea\n"
+                "---\n\n"
+                + ("Formative rubrics help learners self-assess argument structure. " * 25)
+                + "\n"
+            )
+
+        # 1. Open Brain scanner discovers X-only AND dual-channel Substack-published notes
+        brain = brain_scanner.scan_open_brain(vault_path=self.vault, topics_path="", drive_root="")
+        by_title = {s["title"]: s for s in brain["suggestions"]}
+        self.assertIn("AI Writing Judgment", by_title)
+        self.assertEqual(by_title["AI Writing Judgment"]["suggestedLocation"], "x")
+        self.assertEqual(by_title["AI Writing Judgment"]["suggestedFormat"], "x-article")
+        self.assertIn("Rubric Design Signal", by_title)
+        self.assertEqual(by_title["Rubric Design Signal"]["suggestedLocation"], "x")
+        self.assertIn("Ready for X adaptation", by_title["Rubric Design Signal"]["reasons"])
+
+        hdrs = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+
+        # 2. Create X Article draft in 03_Outputs/X/Queue/ from upstream concept note
+        st, _, create_raw = self._req(
+            "POST",
+            "/api/items",
+            body=json.dumps({
+                "title": "AI Writing Judgment",
+                "stage": "outline",
+                "location": "x",
+                "workflow": "write-first",
+                "sourcePath": "02_Creation/Concepts_&_Themes/Pages/AI Writing Judgment.md",
+                "createVaultDraft": True,
+            }).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 201)
+        x_item = json.loads(create_raw)["item"]
+        self.assertEqual(x_item["location"], "x")
+        self.assertEqual(x_item["format"], "x-article")
+        self.assertEqual(x_item["vaultPath"], "03_Outputs/X/Queue/AI Writing Judgment.md")
+        queue_abs = os.path.join(self.vault, "03_Outputs", "X", "Queue", "AI Writing Judgment.md")
+        self.assertTrue(os.path.isfile(queue_abs))
+        with open(queue_abs, encoding="utf-8") as f:
+            raw_md = f.read()
+        fm_q, body_q = brain_scanner.parse_frontmatter(raw_md)
+        self.assertEqual(fm_q.get("target"), "x")
+        self.assertEqual(fm_q.get("format"), "x-article")
+        self.assertEqual(fm_q.get("x_status"), "outline")
+        self.assertIn("## Companion X Promo Post (Optional)", body_q)
+
+        # Upstream Pages note back-synced with x_status: outline (without touching substack_status)
+        with open(src_page, encoding="utf-8") as f:
+            src_fm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(src_fm.get("x_status"), "outline")
+        self.assertNotIn("substack_status", src_fm)
+
+        # 3. Promote from 03_Outputs/X/Queue/ -> 03_Outputs/X/ Active Desk
+        st, _, prom_raw = self._req(
+            "POST",
+            "/api/items/promote-active",
+            body=json.dumps({"id": x_item["id"]}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        prom = json.loads(prom_raw)
+        self.assertTrue(prom["moved"])
+        self.assertEqual(prom["item"]["vaultPath"], "03_Outputs/X/AI Writing Judgment.md")
+        self.assertEqual(prom["item"]["stage"], "drafting")
+        self.assertFalse(os.path.exists(queue_abs))
+        active_abs = os.path.join(self.vault, "03_Outputs", "X", "AI Writing Judgment.md")
+        self.assertTrue(os.path.isfile(active_abs))
+
+        # 4. Substack live sync with IDENTICAL title must NEVER auto-promote or match an X Article
+        fake_live_collision = {
+            "ok": True,
+            "cookieStatus": "unconfigured",
+            "draftsStatus": "unconfigured",
+            "drafts": [],
+            "published": [
+                {
+                    "title": "AI Writing Judgment",
+                    "subtitle": "",
+                    "date": "2027-01-01",
+                    "ts": 1798761600,
+                    "kind": "article",
+                    "url": "https://example.substack.com/p/ai-writing-judgment",
+                    "sectionId": None,
+                }
+            ],
+            "totalPublished": 1,
+            "t": 1798761600,
+        }
+        with mock.patch.object(server, "fetch_substack", return_value=fake_live_collision):
+            st, _, state_raw = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            state_data = json.loads(state_raw)
+        x_after_sync = next(i for i in state_data["items"] if i["id"] == x_item["id"])
+        self.assertEqual(x_after_sync["stage"], "drafting")
+        self.assertNotIn("matchedPublished", x_after_sync)
+        self.assertEqual(state_data["autoReconciled"], [])
+
+        # 5. Publish X Article -> moves to 03_Outputs/X/Published/, sets x_url, back-syncs upstream, appears in analytics
+        x_live_url = "https://x.com/bnleez/status/1234567890"
+        st, _, pub_raw = self._req(
+            "POST",
+            "/api/items/publish-x",
+            body=json.dumps({
+                "id": x_item["id"],
+                "xUrl": x_live_url,
+                "publishedDate": "2027-01-01",
+            }).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        pub_res = json.loads(pub_raw)
+        self.assertTrue(pub_res["moved"])
+        self.assertEqual(pub_res["publishedPath"], "03_Outputs/X/Published/AI Writing Judgment.md")
+        pub_abs = os.path.join(self.vault, "03_Outputs", "X", "Published", "AI Writing Judgment.md")
+        self.assertFalse(os.path.exists(active_abs))
+        self.assertTrue(os.path.isfile(pub_abs))
+        with open(pub_abs, encoding="utf-8") as f:
+            pfm, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(pfm.get("status"), "published")
+        self.assertEqual(pfm.get("x_status"), "published")
+        self.assertEqual(pfm.get("x_url"), x_live_url)
+
+        with open(src_page, encoding="utf-8") as f:
+            src_fm_pub, _ = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(src_fm_pub.get("x_status"), "published")
+        self.assertEqual(src_fm_pub.get("x_url"), x_live_url)
+
+        with mock.patch.object(server, "fetch_substack", return_value=fake_live_collision):
+            st, _, state_raw2 = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            state_data2 = json.loads(state_raw2)
+        self.assertEqual(state_data2["x"]["totalPublished"], 1)
+        self.assertEqual(state_data2["analytics"]["channels"]["x"], 1)
+        self.assertEqual(state_data2["analytics"]["channels"]["substack"], 1)
+        self.assertTrue(any(p.get("channel") == "x" and p.get("url") == x_live_url for p in state_data2["published"]))
+
+    def test_adapt_substack_to_x_and_archive_x_draft(self) -> None:
+        ctx_dir = os.path.join(self.vault, "00_Context")
+        os.makedirs(ctx_dir, exist_ok=True)
+        change_log = os.path.join(ctx_dir, "change-log.md")
+        with open(change_log, "w", encoding="utf-8") as f:
+            f.write("# Change Log\n")
+
+        hdrs = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+        # Sync existing Substack draft from setUp ("Public Draft")
+        empty_live = {
+            "ok": True,
+            "cookieStatus": "unconfigured",
+            "draftsStatus": "unconfigured",
+            "drafts": [],
+            "published": [],
+            "totalPublished": 0,
+            "t": 1798761600,
+        }
+        with mock.patch.object(server, "fetch_substack", return_value=empty_live):
+            st, _, raw = self._req("GET", "/api/state?force=1")
+            self.assertEqual(st, 200)
+            payload = json.loads(raw)
+        sub_item = next(i for i in payload["items"] if i["title"] == "Public Draft")
+
+        # 1. Adapt Substack draft -> X Article cross-post in 03_Outputs/X/Queue/
+        st, _, adapt_raw = self._req(
+            "POST",
+            "/api/items/adapt-x",
+            body=json.dumps({"id": sub_item["id"]}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 201)
+        adapted = json.loads(adapt_raw)["item"]
+        self.assertEqual(adapted["location"], "x")
+        self.assertEqual(adapted["workflow"], "cross-post")
+        self.assertEqual(adapted["format"], "x-article")
+        self.assertEqual(adapted["vaultPath"], "03_Outputs/X/Queue/Public Draft.md")
+        adapted_abs = os.path.join(self.vault, "03_Outputs", "X", "Queue", "Public Draft.md")
+        self.assertTrue(os.path.isfile(adapted_abs))
+        with open(adapted_abs, encoding="utf-8") as f:
+            afm, abody = brain_scanner.parse_frontmatter(f.read())
+        self.assertEqual(afm.get("workflow"), "cross-post")
+        self.assertIn("Hello world.", abody)
+        self.assertIn("## Companion X Promo Post (Optional)", abody)
+
+        # Source Substack item gets spinoffs.xArticle = True
+        cfg = server._load_manager()
+        src_after = next(i for i in cfg["items"] if i["id"] == sub_item["id"])
+        self.assertTrue(src_after.get("spinoffs", {}).get("xArticle"))
+
+        # 2. Archive X draft -> moves to 04_Archive/Retired_X_Drafts/ & logs in change-log.md
+        st, _, arch_raw = self._req(
+            "POST",
+            "/api/items/archive",
+            body=json.dumps({"id": adapted["id"]}).encode("utf-8"),
+            headers=hdrs,
+        )
+        self.assertEqual(st, 200)
+        arch = json.loads(arch_raw)
+        self.assertTrue(arch["moved"])
+        self.assertEqual(arch["archivedPath"], "04_Archive/Retired_X_Drafts/Public Draft.md")
+        self.assertTrue(os.path.isfile(os.path.join(self.vault, "04_Archive", "Retired_X_Drafts", "Public Draft.md")))
+        with open(change_log, encoding="utf-8") as f:
+            self.assertIn("04_Archive/Retired_X_Drafts/Public Draft.md", f.read())
 
 
 class TestMangoEditorWindowWidth(unittest.TestCase):

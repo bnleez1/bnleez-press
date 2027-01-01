@@ -38,8 +38,9 @@
 
       <div class="topbar-actions">
         <div class="substack-quick-menu">
-          <button class="btn btn-ghost" id="btnSubstackMenu" title="Open Substack pages">Substack ↗ ▾</button>
+          <button class="btn btn-ghost" id="btnSubstackMenu" title="Open Substack &amp; X Articles composers">Publish ↗ ▾</button>
           <div class="dropdown-menu hidden" id="substackDropdown">
+            <div class="dropdown-label">Substack</div>
             <button data-open-pub="/publish/post?type=newsletter">New Article / Post ↗</button>
             <button data-open-pub="/publish/post?type=podcast">New Podcast Episode ↗</button>
             <button data-open-pub="/publish/post?type=video">New Video Post ↗</button>
@@ -50,9 +51,14 @@
             <button data-open-pub="/publish/posts/published">Published Posts ↗</button>
             <button data-open-pub="/publish/stats">Publication Stats ↗</button>
             <button data-open-pub="/publish/settings">Publication Settings ↗</button>
+            <div class="dropdown-sep"></div>
+            <div class="dropdown-label">X Articles</div>
+            <button data-open="https://x.com/compose/articles">New X Article ↗</button>
+            <button data-open="https://x.com/compose/post">New X Promo Post ↗</button>
+            <button data-open-x-profile class="hidden" id="btnOpenXProfile">X Profile / Articles ↗</button>
           </div>
         </div>
-        <button class="btn btn-ghost" id="btnSync" title="Refresh Open Brain &amp; Substack sync">↻ Sync</button>
+        <button class="btn btn-ghost" id="btnSync" title="Refresh Open Brain, Substack &amp; X sync">↻ Sync</button>
         <button class="btn btn-primary" id="btnNewItem" title="Shortcut: N">+ New Idea / Draft</button>
       </div>
     </header>
@@ -76,6 +82,7 @@
           <select id="pipeFormat" class="filter-select">
             <option value="">All Formats</option>
             <option value="article">Article</option>
+            <option value="x-article">X Article</option>
             <option value="note">Note</option>
             <option value="podcast">Podcast</option>
             <option value="video">Video</option>
@@ -84,7 +91,8 @@
           <select id="pipeLocation" class="filter-select" title="Filter by publishing location">
             <option value="">All Locations</option>
             <option value="substack">Substack</option>
-            <option value="non-substack">Non-Substack</option>
+            <option value="x">X Articles</option>
+            <option value="non-substack">Permanent Notes</option>
           </select>
           <select id="pipeNdaa" class="filter-select">
             <option value="">All Lenses</option>
@@ -124,10 +132,16 @@
         <div class="filter-bar">
           <input type="search" id="brainSearch" class="search-input" placeholder="Search Open Brain seeds, tags, excerpts…" />
           <select id="brainSource" class="filter-select"><option value="">All Vault Folders</option></select>
+          <select id="brainLocation" class="filter-select" title="Filter by target publishing channel">
+            <option value="">All Targets</option>
+            <option value="substack">Substack</option>
+            <option value="x">X Articles</option>
+          </select>
           <select id="brainPillar" class="filter-select"><option value="">All Pillars</option></select>
           <select id="brainFormat" class="filter-select">
             <option value="">All Formats</option>
             <option value="article">Article</option>
+            <option value="x-article">X Article</option>
             <option value="note">Note</option>
             <option value="podcast">Podcast</option>
             <option value="video">Video</option>
@@ -151,12 +165,18 @@
       <section class="view" id="view-published">
         <div class="analytics-grid" id="analyticsGrid"></div>
         <div class="filter-bar">
-          <input type="search" id="pubSearch" class="search-input" placeholder="Search published Substack archive…" />
+          <input type="search" id="pubSearch" class="search-input" placeholder="Search published Substack &amp; X archive…" />
+          <select id="pubChannel" class="filter-select" title="Filter by publishing channel">
+            <option value="">All Channels</option>
+            <option value="substack">Substack</option>
+            <option value="x">X Articles</option>
+          </select>
           <select id="pubPillar" class="filter-select"><option value="">All Pillars</option></select>
           <select id="pubSection" class="filter-select"><option value="">All Sections</option></select>
           <select id="pubFormat" class="filter-select">
             <option value="">All Formats</option>
             <option value="article">Article</option>
+            <option value="x-article">X Article</option>
             <option value="note">Note</option>
             <option value="podcast">Podcast</option>
             <option value="video">Video</option>
@@ -272,13 +292,15 @@
           <span>Location</span>
           <select id="newLocation">
             <option value="substack">Substack</option>
-            <option value="non-substack">Non-Substack (Permanent Notes)</option>
+            <option value="x">X Articles</option>
+            <option value="non-substack">Permanent Notes</option>
           </select>
         </label>
         <label class="field">
           <span>Content Format</span>
           <select id="newFormat">
             <option value="article">Article</option>
+            <option value="x-article">X Article</option>
             <option value="note">Note</option>
             <option value="podcast">Podcast</option>
             <option value="video">Video</option>
@@ -291,9 +313,16 @@
           <span>Business Pillar</span>
           <select id="newPillar"></select>
         </label>
-        <label class="field">
+        <label class="field" id="newSectionField">
           <span>Substack Section</span>
           <select id="newSection"></select>
+        </label>
+        <label class="field hidden" id="newWorkflowField">
+          <span>X Workflow</span>
+          <select id="newWorkflow">
+            <option value="write-first">Write-First (Original)</option>
+            <option value="cross-post">Cross-Post (From Substack)</option>
+          </select>
         </label>
         <label class="field">
           <span id="newLensLabel">Editorial Lens</span>
@@ -312,10 +341,10 @@
           <input type="date" id="newTargetDate" />
         </label>
         <div class="field">
-          <label for="newSubstackUrl">Substack Draft URL (optional)</label>
+          <label for="newSubstackUrl" id="newUrlLabel">Substack Draft URL (optional)</label>
           <div class="input-with-action">
             <input type="url" id="newSubstackUrl" placeholder="https://yourpublication.substack.com/publish/post/..." />
-            <button type="button" class="btn btn-ghost btn-sm" id="btnNewOpenUrl" title="Paste a Substack URL to open directly" disabled>Open ↗</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnNewOpenUrl" title="Paste a URL to open directly" disabled>Open ↗</button>
           </div>
         </div>
       </div>
